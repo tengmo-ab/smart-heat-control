@@ -555,6 +555,31 @@ EXPENSIVE_QUARTER_COUNT = 12
 # Used for cheap_midday_quarters: cheapest N in AM + cheapest N in PM.
 CHEAPEST_MIDDAY_QUARTER_COUNT = 12
 
+# ---------------------------------------------------------------------------
+# Price Peak blocks (0.10.0, v2 deviation approved 2026-12-08) — see price_peak.py
+# ---------------------------------------------------------------------------
+# A block is 1–3 h whose mean price is at least the Price Peak Min Spread above
+# the mean of the PRICE_PEAK_CATCHUP_QUARTERS right after it — the heat pump
+# buys the missing heat back as soon as the reduction ends.
+PRICE_PEAK_CATCHUP_QUARTERS = 8       # 2 h after a block; also the gap between blocks
+# Catching up runs the compressor faster (lower COP): the shifted heat costs
+# this share more electricity, at the catch-up total price (spot + adder).
+PRICE_PEAK_COP_PENALTY = 0.06
+PRICE_PEAK_MAX_BLOCK_QUARTERS = 12    # 3 h — the building's thermal mass rides that out
+PRICE_PEAK_MIN_BLOCK_QUARTERS = 4     # 1 h — shorter is a stop/start, not a saving
+CONF_PRICE_PEAK_MIN_SPREAD = "price_peak_min_spread"
+DEFAULT_PRICE_PEAK_MIN_SPREAD = 40    # öre/kWh spot
+# Margin: a block is only entered while the heat pump has spare capacity to
+# catch up later. Compressor at (near) max speed more than this share of the
+# last PRICE_PEAK_LOAD_WINDOW_HOURS → cold day, the cut would only cool the
+# house or bring in the electric heater. Needs compressor_load_sensor; without
+# it the 60-min average compressor power (is_full_compressor) is used.
+PRICE_PEAK_LOAD_WINDOW_HOURS = 2
+PRICE_PEAK_MAX_LOAD_SHARE = 0.5
+# Comfort: no block (and an admitted one is released) when indoor is this far
+# below the default indoor temperature.
+PRICE_PEAK_INDOOR_FLOOR_DELTA_C = 1.0
+
 # Evening window used for is_evening_expensive (17:00–24:00 local).
 EXPENSIVE_EVENING_START_HOUR = 17
 

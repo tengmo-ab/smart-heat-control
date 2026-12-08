@@ -19,6 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from enum import StrEnum
+from typing import Any
 
 
 # ---------------------------------------------------------------------------
@@ -184,6 +185,21 @@ class Inputs:
     # warm regime is positively re-established.
     summer_mode_was_active: bool = False
 
+    # --- Price Peak blocks (0.10.0, see price_peak.py) ------------------
+    # Tax + fees on top of spot, öre/kWh excl. VAT (the Price Adder number).
+    price_adder: float = 0.0
+    # A quarter is a peak when the heat can be bought back at least this
+    # many öre cheaper within the next hours (Price Peak Min Spread number).
+    price_peak_min_spread: float = 40.0
+    # Share 0..1 of the last PRICE_PEAK_LOAD_WINDOW_HOURS with the compressor
+    # at (near) max speed. None = no compressor_load_sensor bound (or no
+    # samples yet) → is_full_compressor decides instead.
+    compressor_max_load_share: float | None = None
+    # Start of the block the previous cycle let in (fed back by the
+    # coordinator) — an admitted block runs to its end; margin is only
+    # judged when a block begins.
+    price_peak_admitted_start: datetime | None = None
+
 
 # ---------------------------------------------------------------------------
 # Health — categorical "what can we still do?" view of upstream availability
@@ -307,6 +323,20 @@ class Computed:
     summer_regime_temp: float | None
     summer_regime_enter_c: float
     summer_regime_exit_c: float
+    # --- Price Peak blocks (0.10.0) ---
+    # All peak blocks in today's (+ tomorrow's) prices, price_peak.PeakBlock.
+    price_peak_blocks: tuple[Any, ...] = ()
+    # The block we are in (or, in the last 5 min of a quarter, about to
+    # enter); None outside blocks.
+    price_peak_block: Any = None
+    price_peak_block_start: datetime | None = None
+    # True when that block may lower the heat: margin at its start (or
+    # admitted earlier) and the house not cold.
+    price_peak_margin_ok: bool = False
+    # Why the gate is open/closed this cycle (sensor attribute): active,
+    # no_block, compressor_at_max, electric_heater, indoor_low, on_battery,
+    # cheap_winter_day, pv_excess, disabled, bridge, wait_for_sun.
+    price_peak_reason: str = "no_block"
 
 
 # ---------------------------------------------------------------------------

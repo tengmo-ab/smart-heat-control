@@ -20,7 +20,7 @@ Design contract
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .const import (
@@ -39,6 +39,8 @@ from .const import (
     MIN_CLIMATE_TEMP,
     MIN_HEAT_CURVE,
     NOT_USING_ADDITION_GRACE_SECONDS,
+    PRICE_PEAK_INDOOR_FLOOR_DELTA_C,
+    PRICE_PEAK_MAX_LOAD_SHARE,
     QUARTERS_PER_DAY,
     SUMMER_INDOOR_FLOOR_DELTA_C,
     SUMMER_OUTDOOR_C,
@@ -56,6 +58,7 @@ from .const import (
     WINTER_MONTHS_FALLBACK,
 )
 from .models import Computed, ForecastDay, Health, Inputs
+from .price_peak import PeakBlock, block_at, find_blocks
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -407,12 +410,32 @@ def compute(inputs: Inputs, health: Health, tz_name: str) -> Computed:
         today_avg=ta,
     )
 
-    price_peak_cond = _compute_price_peak_conditions_met(
+    # Price Peak blocks (0.10.0): only where the heat can be bought back
+    # clearly cheaper soon after, and only while the pump has margin.
+    peak_blocks = tuple(
+        find_blocks(
+            inputs.price_quarters,
+            inputs.price_quarters_tomorrow,
+            min_spread=inputs.price_peak_min_spread,
+            adder=inputs.price_adder,
+        )
+    )
+    peak_block, peak_block_start, peak_margin_ok, peak_margin_reason = _price_peak_block_state(
+        blocks=peak_blocks,
+        local=local,
         current_quarter=current_quarter,
-        next_quarter=next_quarter,
         current_minute=current_minute,
-        expensive_am_quarters=expensive_am_quarters,
-        expensive_pm_quarters=expensive_pm_quarters,
+        admitted_start=inputs.price_peak_admitted_start,
+        indoor_temp=inputs.indoor_temp,
+        default_indoor_temp=d_indoor,
+        not_using_addition=not_using_addition,
+        max_load_share=inputs.compressor_max_load_share,
+        is_full_compressor=is_full_compressor,
+    )
+
+    price_peak_cond, price_peak_reason = _compute_price_peak_conditions_met(
+        period_active=peak_block is not None and peak_margin_ok,
+        period_reason=peak_margin_reason,
         is_price_peak_enabled=inputs.price_peak_enabled,
         has_pv_excess=inputs.has_pv_excess,
         is_bridge_active=inputs.is_bridge_active,
@@ -471,6 +494,11 @@ def compute(inputs: Inputs, health: Health, tz_name: str) -> Computed:
         summer_regime_temp=summer_regime_temp,
         summer_regime_enter_c=summer_regime_enter_c,
         summer_regime_exit_c=SUMMER_REGIME_EXIT_C,
+        price_peak_blocks=peak_blocks,
+        price_peak_block=peak_block,
+        price_peak_block_start=peak_block_start,
+        price_peak_margin_ok=peak_margin_ok,
+        price_peak_reason=price_peak_reason,
     )
 
 
@@ -892,12 +920,65 @@ def _compute_weather_active_conditions_met(
     return current_price >= 0 and current_price >= today_avg
 
 
-def _compute_price_peak_conditions_met(
+def _price_peak_block_state(
+    *,
+    blocks: tuple[PeakBlock, ...],
+    local: datetime,
     current_quarter: int,
-    next_quarter: int,
     current_minute: int,
-    expensive_am_quarters: frozenset[int],
-    expensive_pm_quarters: frozenset[int],
+    admitted_start: datetime | None,
+    indoor_temp: float | None,
+    default_indoor_temp: float,
+    not_using_addition: bool,
+    max_load_share: float | None,
+    is_full_compressor: bool,
+) -> tuple[PeakBlock | None, datetime | None, bool, str]:
+    """Which peak block applies now, and may it lower the heat?
+
+    Returns ``(block, block_start, margin_ok, reason)``. The block is the one
+    holding the current quarter, or — in the last 5 min of a quarter, like
+    v1's look-ahead — the one starting next quarter.
+
+    Margin is judged once, when a block begins: the compressor must not have
+    been at (near) max speed more than PRICE_PEAK_MAX_LOAD_SHARE of the last
+    hours (without a load sensor: the 60-min average power) and the electric
+    heater must be off. On a cold day the pump has nothing to catch up with,
+    so a cut only cools the house or calls in the heater. An admitted block
+    then runs to its end — once the heat is lowered the load drops, and
+    re-judging it would only make the decision flap. The comfort floor
+    (indoor below default − PRICE_PEAK_INDOOR_FLOOR_DELTA_C) applies every
+    cycle and also ends an admitted block.
+    """
+    block = block_at(list(blocks), current_quarter)
+    if block is None and current_minute % 15 >= 10:
+        block = block_at(list(blocks), current_quarter + 1)
+    if block is None:
+        return None, None, False, "no_block"
+    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    start = midnight + timedelta(minutes=15 * block.start)
+    if (
+        indoor_temp is not None
+        and indoor_temp < default_indoor_temp - PRICE_PEAK_INDOOR_FLOOR_DELTA_C
+    ):
+        return block, start, False, "indoor_low"
+    if admitted_start is not None and admitted_start == start:
+        return block, start, True, "active"
+    if not not_using_addition:
+        return block, start, False, "electric_heater"
+    at_max = (
+        max_load_share > PRICE_PEAK_MAX_LOAD_SHARE
+        if max_load_share is not None
+        else is_full_compressor
+    )
+    if at_max:
+        return block, start, False, "compressor_at_max"
+    return block, start, True, "active"
+
+
+def _compute_price_peak_conditions_met(
+    *,
+    period_active: bool,
+    period_reason: str,
     is_price_peak_enabled: bool,
     has_pv_excess: bool,
     is_bridge_active: bool,
@@ -905,35 +986,30 @@ def _compute_price_peak_conditions_met(
     today_is_cheap: bool,
     is_on_battery: bool,
     wait_for_sun: bool,
-) -> bool:
-    """Gate for the Price Peak Reduction branch.
+) -> tuple[bool, str]:
+    """Gate for the Price Peak Reduction branch. Returns ``(met, reason)``.
 
-    Ported 1:1 from v1 with hour → quarter substitution.  The "look-ahead"
-    check (v1: ``current_minute >= 50``) maps to the last 5 minutes of a
-    quarter (``current_minute % 15 >= 10``).
-
-    v1 equivalent: ``is_price_peak_mode_conditions_met``
+    v1 equivalent: ``is_price_peak_mode_conditions_met``. Everything except
+    the period is unchanged from v1 (bridge, battery, cheap winter day, wait
+    for sun). The period used to be "one of the 12 most expensive quarters of
+    this half-day"; since 0.10.0 it is a peak block the house has margin for
+    (``_price_peak_block_state``, price_peak.py).
     """
-    if not is_price_peak_enabled or has_pv_excess:
-        return False
-
-    check_quarter_am = current_quarter in expensive_am_quarters
-    check_quarter_pm = current_quarter in expensive_pm_quarters
-    # Look ahead to next quarter in the final 5 min of the current quarter
-    look_ahead = (current_minute % 15) >= 10
-    check_next_am = look_ahead and next_quarter in expensive_am_quarters
-    check_next_pm = look_ahead and next_quarter in expensive_pm_quarters
-
-    period_active = check_quarter_am or check_next_am or check_quarter_pm or check_next_pm
-
-    return bool(
-        is_bridge_active
-        or (
-            (not is_winter or not today_is_cheap)
-            and (not is_on_battery or wait_for_sun)
-            and (wait_for_sun or period_active)
-        )
-    )
+    if not is_price_peak_enabled:
+        return False, "disabled"
+    if has_pv_excess:
+        return False, "pv_excess"
+    if is_bridge_active:
+        return True, "bridge"
+    if is_winter and today_is_cheap:
+        return False, "cheap_winter_day"
+    if is_on_battery and not wait_for_sun:
+        return False, "on_battery"
+    if wait_for_sun:
+        return True, "wait_for_sun"
+    if period_active:
+        return True, "active"
+    return False, period_reason
 
 
 def _compute_cheap_price_conditions_met(

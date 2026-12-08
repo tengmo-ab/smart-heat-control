@@ -98,6 +98,15 @@ Logiken kommer från en YAML-automation som körts dagligen i 2 år på en Comfo
     - **Roller:** kräver `hot_water_temp_sensor` och `hot_water_setpoint_number`. `price_tomorrow_sensor` låter planeraren jämföra i kväll mot i morgon bitti (annars antas morgondagen likna i dag), `compressor_load_sensor` (0–100 %) ger maxvarvsspärren, `pump_activity_sensor` och `aux_power_sensor` ger övervakningen av en pågående produktion.
     - **Begränsning:** pumpens lägsta börvärde är 30°C och givaren visar ~20°C efter en dusch, så pumpen startar alltid ett kort pass direkt efter duschen — det kan planeraren inte flytta. HW Aux Guard (punkt 11) kan kombineras med planeraren för just de passen.
 
+13. **Price Peak — sänk bara där det lönar sig, och bara när pumpen har marginal (0.10.0, v2-avvikelse godkänd 2026-12-08).** v1 sänkte värmen under de 12 dyraste kvartarna per halvdygn. De ligger alltid bredvid andra dyra kvartar, och pumpen tar igen värmen så fort sänkningen släpper — besparingen blev priset under sänkningen minus priset direkt efter, nära noll. **Bakgrund (RX95, 27 okt–8 dec 2026):** 182 öre under sänkningen och 166 de två timmarna efter, 147/150, 189/186; sänkningen kom ofta i 20-minutersbitar; på kalla dagar (kompressorn på maxvarv 57–76 % av tiden) låg varvtalet kvar på max under sänkningen, så den gjorde ingenting. På milda dagar bet den däremot (78 → 14 Hz) utan att innetemperaturen rörde sig mer än 0,2–0,3°C.
+
+    - **Block i stället för dyra kvartar.** Ett block är 1–3 h vars snittpris ligger minst **Price Peak Min Spread** (öre/kWh spot, default 40) över snittet de två timmarna *direkt efter* — då värmen kommer tillbaka. Varje kvart i blocket ska kosta mer än det, och vinsten ska klara att pumpen tar igen värmen på högre varvtal (6 % mer el för den flyttade värmen, räknat på totalpriset med **Price Adder**). Bland alla sådana sträckor tas de som sparar mest (prisskillnad × längd) först, med minst 2 h vanlig värme mellan två block. Blocket hamnar därför där priset faktiskt faller efteråt — ofta i slutet av kvällstoppen, inte i början.
+    - **Marginal.** Ett block släpps in bara om kompressorn gått på (nära) maxvarv högst halva tiden de senaste 2 h (`compressor_load_sensor`; utan den avgör 60-minuterssnittet av kompressoreffekten) och elpatronen är av. En kall dag finns inget att ta igen värmen med — en sänkning kyler bara huset eller kallar in elpatronen. Ett insläppt block går till sitt slut (lasten sjunker ju när värmen sänkts; att pröva om skulle bara få beslutet att fladdra).
+    - **Komfortgolv.** Faller inne under default − 1°C släpps blocket direkt och inget nytt släpps in.
+    - **Oförändrat från v1:** hur mycket som sänks (inne −0,5…−2°C, kurva −0,5…−1,1 beroende på väder och topp-kvart), batteriregeln (ingen sänkning medan hembatteriet laddar ur — då går pumpen redan på lagrad el), billig vinterdag, bridge-to-solar och wait-for-sun.
+    - **Sensor `Price Peak Plan`:** läget just nu (`active`, `no_block`, `compressor_at_max`, `electric_heater`, `indoor_low`, `on_battery`, `cheap_winter_day`, …) och attributen `current_block`, `next_block`, `blocks_today`, `blocks_tomorrow` (start, slut, snittpris, pris efteråt, skillnad), `gate_open`, `compressor_max_share`.
+    - **Väntat utfall** på samma 6 veckor: 3 h sänkning per dygn i snitt där priset faller efteråt, kalla dagar orörda, cirka 70 kr i stället för ~0 — blygsamt, men utan komfortförlust.
+
 ## Arkitektur
 
 ```
@@ -107,6 +116,7 @@ custom_components/smart_heat_control/
 ├── config_flow.py         ✅ 6-stegs config-flow (heating → power → pricing → weather → solar → defaults)
 ├── models.py              ✅ Inputs / Computed / Decision / Health-dataclasser
 ├── computed.py            ✅ Beräkningslager (1:1-port av v1 variables:-block)
+├── price_peak.py          ✅ Price Peak-block (var en sänkning lönar sig)
 ├── controller.py          ✅ Beslutskaskad (Weather → Price Peak → Cheap → Default + VV + legionella) + HW aux guard-tak
 ├── hw_aux_guard.py        ✅ VV-sessionsspärr som håller elpatronen borta från kall-VV
 ├── hw_planner.py          ✅ Duschdetektor + varmvattenplanerare (duschar per dygn, billigaste fönster)
@@ -135,7 +145,7 @@ custom_components/smart_heat_control/
 | Heating system | `pump_activity_sensor` | Valfri | Sensor med specifikt state: `"Idle"`, `"Making Hot Water"`, `"Heating"`, `"Defrosting"` | VV-reduktion och vissa boost-grenar avstängda |
 | Power | `compressor_power_sensor` | Valfri | Sensor med state i W eller kW (numeriskt) | "Full kompressor"-detektering avstängd |
 | Power | `aux_power_sensor` | Valfri | Sensor med state i W eller kW (numeriskt) | Tillsatsskydd avstängt — kan ge mer tillsatsdrift |
-| Power | `compressor_load_sensor` | Valfri | Sensor med state i % av maxvarv (0–100) | Varmvattenplaneraren kan inte undvika start vid maxvarv (elpatron-närvaro används ensam) |
+| Power | `compressor_load_sensor` | Valfri | Sensor med state i % av maxvarv (0–100) | Varmvattenplaneraren kan inte undvika start vid maxvarv (elpatron-närvaro används ensam); Price Peak bedömer marginalen på 60-minuterssnittet av kompressoreffekten |
 | Pricing | `price_sensor` | **Krav för prisopt.** | Sensor med state i öre/kWh (t.ex. `119`) | Hela pris-grenen avstängd, väder-only |
 | Pricing | `price_today_sensor` | **Starkt rekommenderad** | Sensor med attribut `prices` som en lista av 96 float-värden (eller `data` med dicts) | Utan denna: ingen Price Peak Reduction, ingen AM/PM-split, ingen Expensive Evening-detektion, inget today_avg. Endast `current_price` styr. |
 | Pricing | `price_tomorrow_sensor` | Valfri | Samma format som `price_today_sensor`, för morgondagen (tom tills priserna publicerats) | Varmvattenplaneraren antar att morgondagen liknar i dag |
@@ -172,6 +182,7 @@ Integrationen rapporterar nedgraderingen via `select.smart_heat_control_optimiza
 - [x] Tankmodell: duschar i tanken följer temperaturen, toppning inför duschtimmarna, påfyllning efter en dusch ur ljummen tank (0.7.0)
 - [x] Prismarginal, väntan bara inom billiga kvartar, värmen backar under produktion, 55°C vid billig natt (0.8.0)
 - [x] Price Adder (totalpris), prismarginal minst 15 öre, elpatron accepteras kalla nätter (0.9.0)
+- [x] Price Peak-block: sänk där priset faller efteråt, bara med marginal hos pumpen (0.10.0)
 - [ ] Testsvit (`tests/test_controller.py` med scenario per gren)
 - [ ] Diagnostik (redacted dump för felsökning)
 - [ ] Stats-migrationsguide för existerande v1-användare (comfortzone_settings_controller)
@@ -198,6 +209,8 @@ Requires [HACS](https://hacs.xyz) to be installed. After adding the repository: 
 Reads your spot price (Nord Pool / Tibber / ENTSO-e), weather forecast, PV surplus, and compressor/aux power, and writes back to a `climate.*` entity, a heating-curve `number.*` entity, and a hot-water-setpoint `number.*` entity to shift consumption to cheap hours without losing comfort.
 
 The logic is a 1:1 port of a proven YAML automation that ran for two years on a Comfortzone RX95 exhaust-air heat pump. In v2, it is abstracted to work with any vendor through entity-role bindings in the config flow.
+
+**Price peaks (0.10.0):** the heat is lowered only in 1–3 h blocks whose price is clearly above the two hours right after them (when the heat pump buys the heat back), and only while the compressor has spare capacity — on cold days it is left alone.
 
 **Core idea:** Every upstream entity except the climate entity and outdoor temperature is optional. Missing weather forecast? It falls back to price-only optimization. Missing price? Weather-only optimization. Missing both? It uses safe defaults — comfort is preserved, but savings are forfeited.
 

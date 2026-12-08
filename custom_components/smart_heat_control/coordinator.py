@@ -54,6 +54,7 @@ from .const import (
     DEFAULT_HW_SHOWERS_PER_DAY,
     DEFAULT_HW_SHOWERS_PER_TANK,
     DEFAULT_PRICE_ADDER,
+    DEFAULT_PRICE_PEAK_MIN_SPREAD,
     DEFAULT_HW_TEMP,
     DEFAULT_INDOOR_TEMP,
     DEFAULT_LEGIONELLA_DURATION_HOURS,
@@ -69,6 +70,7 @@ from .const import (
     HW_REDUCTION_TRIGGER_HOURS,
     HW_STRAIN_AUX_LOOKBACK_MINUTES,
     HW_STRAIN_LOAD_PCT,
+    PRICE_PEAK_LOAD_WINDOW_HOURS,
     HW_STRAIN_LOOKBACK_MINUTES,
     LEGIONELLA_PASSIVE_EXIT_C,
     LEGIONELLA_PASSIVE_SUSTAIN_MINUTES,
@@ -320,6 +322,8 @@ class SmartHeatControlCoordinator(DataUpdateCoordinator[FullDecision]):
         self.hw_showers_per_day: float = float(DEFAULT_HW_SHOWERS_PER_DAY)
         self.hw_showers_per_tank: float = float(DEFAULT_HW_SHOWERS_PER_TANK)
         self.price_adder: float = float(DEFAULT_PRICE_ADDER)
+        self.price_peak_min_spread: float = float(DEFAULT_PRICE_PEAK_MIN_SPREAD)
+        self.price_peak_load_share: float | None = None
 
         self.default_indoor_temp: float = float(
             cfg.get(CONF_DEFAULT_INDOOR_TEMP, DEFAULT_INDOOR_TEMP)
@@ -401,6 +405,12 @@ class SmartHeatControlCoordinator(DataUpdateCoordinator[FullDecision]):
 
         # Rolling sample buffers for 60-min averages
         self._compressor_samples: deque[tuple[datetime, float]] = deque()
+        # Compressor at (near) max speed, PRICE_PEAK_LOAD_WINDOW_HOURS window —
+        # the Price Peak margin check (0.10.0).
+        self._load_max_samples: deque[tuple[datetime, bool]] = deque()
+        # Start of the Price Peak block the last cycle admitted (see
+        # computed._price_peak_block_state); fed back into Inputs.
+        self._price_peak_admitted_start: datetime | None = None
         self._heating_samples: deque[tuple[datetime, bool]] = deque()
         self._indoor_temp_samples: deque[tuple[datetime, float]] = deque()
         # Longer-window buffer for outdoor temp — see
@@ -467,6 +477,11 @@ class SmartHeatControlCoordinator(DataUpdateCoordinator[FullDecision]):
             phase = "compute"
             computed_data = compute(inputs, health, self.hass.config.time_zone)
             self._last_computed = computed_data
+            self._price_peak_admitted_start = (
+                computed_data.price_peak_block_start
+                if computed_data.price_peak_margin_ok
+                else None
+            )
 
             phase = "hw_planner"
             hw_plan = self._update_hw_planner(inputs, computed_data, tz)
@@ -752,9 +767,12 @@ class SmartHeatControlCoordinator(DataUpdateCoordinator[FullDecision]):
 
         # Rolling buffers → avg_compressor, heating_fraction, indoor_max,
         # outdoor_max (6 h window, summer-mode entry confirmation)
+        load_pct = _read_float(hass, cfg.get(CONF_COMPRESSOR_LOAD_SENSOR))
         avg_comp, heat_frac, indoor_max, outdoor_max = self._update_rolling_buffers(
             comp_w, pump, indoor_temp, outdoor_temp, now
         )
+        max_load_share = self._update_load_buffer(load_pct, now)
+        self.price_peak_load_share = max_load_share
 
         # Pricing
         # Compute today_avg from the 96 quarters when available — Nord Pool's
@@ -841,6 +859,10 @@ class SmartHeatControlCoordinator(DataUpdateCoordinator[FullDecision]):
                 if self._last_computed is not None
                 else False
             ),
+            price_adder=self.price_adder,
+            price_peak_min_spread=self.price_peak_min_spread,
+            compressor_max_load_share=max_load_share,
+            price_peak_admitted_start=self._price_peak_admitted_start,
         )
 
     # ------------------------------------------------------------------
@@ -1052,6 +1074,27 @@ class SmartHeatControlCoordinator(DataUpdateCoordinator[FullDecision]):
                 self._hw_reduction_active = False
                 self._hw_reduction_on_since = None
                 _LOGGER.info("HW reduction removed: timeout")
+
+    def _update_load_buffer(self, load_pct: float | None, now: datetime) -> float | None:
+        """Share 0..1 of the last PRICE_PEAK_LOAD_WINDOW_HOURS at (near) max speed.
+
+        Sampled on the same cadence as the other rolling buffers (the
+        timestamp was just updated by _update_rolling_buffers, so a cycle that
+        took a sample there takes one here). None until half the window is
+        covered, or without a compressor_load_sensor — the Price Peak margin
+        check then falls back to is_full_compressor.
+        """
+        if load_pct is not None and self._last_buffer_sample == now:
+            self._load_max_samples.append((now, load_pct >= HW_STRAIN_LOAD_PCT))
+        cutoff = now - timedelta(hours=PRICE_PEAK_LOAD_WINDOW_HOURS)
+        while self._load_max_samples and self._load_max_samples[0][0] < cutoff:
+            self._load_max_samples.popleft()
+        if not self._load_max_samples:
+            return None
+        covered = (now - self._load_max_samples[0][0]).total_seconds()
+        if covered < PRICE_PEAK_LOAD_WINDOW_HOURS * 3600 / 2:
+            return None
+        return sum(1 for _, v in self._load_max_samples if v) / len(self._load_max_samples)
 
     def _update_rolling_buffers(
         self,

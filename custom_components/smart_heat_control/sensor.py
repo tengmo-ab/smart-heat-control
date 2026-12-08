@@ -72,6 +72,8 @@ _SENSORS: tuple[SensorDef, ...] = (
         None, "mdi:alert-circle-outline",
         category=EntityCategory.DIAGNOSTIC,
     ),
+    # Price Peak blocks (0.10.0): state = why the gate is open/closed now.
+    SensorDef("price_peak_plan", "Price Peak Plan", None, "mdi:chart-gantt"),
 )
 
 
@@ -139,11 +141,27 @@ class SmartHeatControlSensor(
             return decision.climate.target_temp
         if key == "target_heat_curve":
             return decision.climate.target_curve
+        if key == "price_peak_plan":
+            computed = getattr(self.coordinator, "_last_computed", None)
+            return computed.price_peak_reason if computed is not None else None
         if key == "degraded_reason":
             # None → "ok" so users can tell "everything healthy" from
             # "the sensor itself is broken" (the latter renders as unknown).
             return decision.degraded_reason or "ok"
         return None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        if self._defn.key != "price_peak_plan":
+            return None
+        computed = getattr(self.coordinator, "_last_computed", None)
+        if computed is None:
+            return None
+        return price_peak_attributes(
+            computed,
+            min_spread=self.coordinator.price_peak_min_spread,
+            load_share=self.coordinator.price_peak_load_share,
+        )
 
     def _from_computed(self, attr: str) -> Any:
         # The coordinator doesn't expose the Computed object, but we can read
@@ -153,6 +171,38 @@ class SmartHeatControlSensor(
         if computed is None:
             return None
         return getattr(computed, attr, None)
+
+
+def _quarter_label(q: int) -> str:
+    day = "" if q < 96 else "+1 "
+    q %= 96
+    return f"{day}{q // 4:02d}:{q % 4 * 15:02d}"
+
+
+def price_peak_attributes(computed: Any, *, min_spread: float, load_share: float | None) -> dict[str, Any]:
+    """Blocks as readable rows for the Price Peak Plan sensor."""
+    def row(b: Any) -> dict[str, Any]:
+        return {
+            "start": _quarter_label(b.start),
+            "end": _quarter_label(b.end + 1),
+            "avg_price": round(b.avg_price),
+            "catchup_price": round(b.catchup_price),
+            "spread": round(b.spread),
+        }
+
+    blocks = list(computed.price_peak_blocks)
+    now_q = computed.current_quarter
+    upcoming = [b for b in blocks if b.start > now_q]
+    current = computed.price_peak_block
+    return {
+        "current_block": row(current) if current is not None else None,
+        "gate_open": computed.price_peak_conditions_met,
+        "next_block": row(upcoming[0]) if upcoming else None,
+        "blocks_today": [row(b) for b in blocks if b.start < 96],
+        "blocks_tomorrow": [row(b) for b in blocks if b.start >= 96],
+        "min_spread": min_spread,
+        "compressor_max_share": round(load_share, 2) if load_share is not None else None,
+    }
 
 
 # ---------------------------------------------------------------------------

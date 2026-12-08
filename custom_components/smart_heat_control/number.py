@@ -20,6 +20,7 @@ from .const import (
     CONF_HW_SHOWERS_PER_DAY,
     CONF_HW_SHOWERS_PER_TANK,
     CONF_PRICE_ADDER,
+    CONF_PRICE_PEAK_MIN_SPREAD,
     CONF_LEGIONELLA_DURATION_HOURS,
     CONF_LEGIONELLA_MAX_DAYS,
     CONF_LEGIONELLA_MIN_DAYS,
@@ -29,6 +30,7 @@ from .const import (
     DEFAULT_HW_SHOWERS_PER_DAY,
     DEFAULT_HW_SHOWERS_PER_TANK,
     DEFAULT_PRICE_ADDER,
+    DEFAULT_PRICE_PEAK_MIN_SPREAD,
     DEFAULT_HW_TEMP,
     DEFAULT_INDOOR_TEMP,
     DEFAULT_LEGIONELLA_DURATION_HOURS,
@@ -119,6 +121,13 @@ _NUMBERS: tuple[NumberDef, ...] = (
         "price_adder", CONF_PRICE_ADDER,
         "Price Adder", DEFAULT_PRICE_ADDER,
         0.0, 300.0, 1.0, "öre/kWh", "mdi:cash-plus",
+    ),
+    # Price Peak Reduction lowers the heat only where it can be bought back at
+    # least this much cheaper within 8 h (spot öre/kWh, see price_peak.py).
+    NumberDef(
+        "price_peak_min_spread", CONF_PRICE_PEAK_MIN_SPREAD,
+        "Price Peak Min Spread", DEFAULT_PRICE_PEAK_MIN_SPREAD,
+        10.0, 300.0, 5.0, "öre/kWh", "mdi:chart-gantt",
     ),
 )
 
