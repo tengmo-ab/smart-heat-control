@@ -424,6 +424,14 @@ HW_UNTIMED_CLUSTER_MINUTES = 90
 # and 2 due that is 47.5 °C; and a shower taken from such a tank leaves just
 # enough to cover one more without reheating in the evening peak.
 HW_COVER_SHORT_SHOWERS = 0.5
+# In an hour the household showers in (0.11.0), the next shower is near: the
+# tank must hold today's remaining showers to within this much. 9 Dec 2026: a
+# full tank before the first evening shower, the second 80 min later from what
+# the model called "one shower left" — not enough.
+HW_COVER_SHORT_IN_SHOWER_HOUR = 0.25
+# A top-up in a shower hour this short of the showers due does not wait for a
+# calmer compressor — the next shower would be cold.
+HW_SHOWER_HOUR_URGENT_SHORT = 0.5
 # Less than this in the tank with a shower due: refill at once.
 HW_LOW_TANK_SHOWERS = 0.5
 # Water older than this no longer counts as a shower at all.
@@ -484,6 +492,13 @@ HW_PRODUCTION_TIMEOUT_HOURS = 4
 # itself. If the tank is not full by then, wait before trying again.
 HW_EARLY_STOP_GRACE_MINUTES = 15
 HW_EARLY_STOP_BLOCK_MINUTES = 30
+# The RX95 shares the compressor: with heating demand it leaves hot water after
+# ~15-20 min, serves the heating, and comes back while the setpoint is still
+# above the tank — after 20 min in the median (9-24, 36 cases Nov 2026). Out of
+# hot water into Heating/Defrosting is therefore a pause, not a stop; 31 of 67
+# such runs had the setpoint dropped by the 15 min grace before the pump came
+# back (9 Dec: the night fill ended at 43.6 and 48.7 °C instead of 50).
+HW_TIMESHARE_GRACE_MINUTES = 30
 # Pump never entered hot-water mode this long after the setpoint was raised.
 # Longer than MODE_REENTRY_COOLDOWN_SECONDS: the anti-flap layer may hold the
 # raised setpoint back that long, and that is not the pump refusing.
@@ -513,6 +528,16 @@ HW_STRAIN_PERSISTENT_HOURS = 2
 # pushing the whole production into dearer hours.
 HW_AUX_ABORT_BLOCK_MINUTES = 45
 HW_MAX_AUX_ABORTS = 2
+# Comfort productions (a refill, a top-up started in a shower hour, a manual
+# boost) neither stop for the elpatron — the shower is near — nor let it run on
+# (the pump's Extra hot water is the manual way to that), but pause: setpoint to reserve
+# for this long so the pump serves the heating on the compressor and the
+# heating deficit that called the elpatron shrinks, then resume. Stepping the
+# setpoint itself does not help: the RX95 calls the elpatron on the heating
+# deficit (and above ~55 °C), not on the hot-water setpoint.
+HW_AUX_PAUSE_MINUTES = 15
+# Boost One Shower (button): heat for one more shower now, compressor first.
+HW_BOOST_MAX_MINUTES = 120
 # While a production runs the space-heating demand is lowered — indoor target
 # under the current indoor temperature, heat curve down — so the pump does
 # not build up a heating deficit (degree minutes) that brings in the

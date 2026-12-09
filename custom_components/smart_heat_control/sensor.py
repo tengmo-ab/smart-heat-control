@@ -353,6 +353,9 @@ class HotWaterPlannerSensor(
                 "deferred_since": _iso(plan.deferred_since),
                 "blocked_until": _iso(plan.blocked_until),
                 "producing_since": _iso(plan.producing_since),
+                "producing_kind": plan.producing_kind,
+                # Comfort production paused for the elpatron until then.
+                "paused_for_elpatron_until": _iso(plan.pause_until),
                 "last_production_result": plan.last_result,
                 # Shower equivalents per local hour of day, last 60 days.
                 "hourly_profile": [

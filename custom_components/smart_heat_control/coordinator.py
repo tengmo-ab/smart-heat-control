@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 import homeassistant.util.dt as dt_util
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import (
     async_call_later,
     async_track_state_change_event,
@@ -953,6 +954,15 @@ class SmartHeatControlCoordinator(DataUpdateCoordinator[FullDecision]):
                 tracker.as_dict, _HW_STORE_SAVE_DELAY_SECONDS
             )
         return plan
+
+    async def async_boost_shower(self) -> None:
+        """Boost One Shower button: heat for one more shower, compressor first."""
+        if not (self.hw_planner_enabled and self.master_enabled):
+            raise HomeAssistantError(
+                "Boost One Shower needs the Hot Water Planner and Master switched on"
+            )
+        self._hw_planner.request_boost()
+        await self.async_request_refresh()
 
     def _log_draw(self, draw: Draw) -> None:
         _LOGGER.info(
