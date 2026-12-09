@@ -124,6 +124,7 @@ from .const import (
     HW_PRICE_TOLERANCE_ORE,
     HW_PRICE_TOLERANCE_SHARE,
     HW_PRICE_TOLERANCE_SPREAD_SHARE,
+    HW_PRESHOWER_WINDOW_HOURS,
     HW_PRODUCTION_TIMEOUT_HOURS,
     HW_PROFILE_MIN_EVENTS,
     HW_PV_BOOST_C,
@@ -789,6 +790,11 @@ class HwPlanner:
         self.producing_comfort: bool = False
         self.pause_until: datetime | None = None
         self._boost_requested: bool = False
+        # Shower day (its 04:00 start) of the last pre-shower top-up to 55 °C.
+        self._preshower_day: datetime | None = None
+        # The running production is optional (pre-shower top-up): the
+        # elpatron simply ends it.
+        self.producing_optional: bool = False
 
     def request_boost(self) -> None:
         """Boost One Shower: heat for one more shower at the next cycle."""
@@ -809,6 +815,8 @@ class HwPlanner:
         self.producing_comfort = False
         self.pause_until = None
         self._boost_requested = False
+        self._preshower_day = None
+        self.producing_optional = False
 
     @property
     def producing(self) -> bool:
@@ -1015,8 +1023,32 @@ class HwPlanner:
                 planned_start=begin, planned_end=begin + timedelta(minutes=minutes),
                 planned_target=fill_target,
             )
+        # Before the first shower of the day: heat to 55 °C in a cheap window
+        # when a full tank at default cannot hold all of today's showers.
+        top_target = target
+        pre_window: Window | None = None
+        pre_by: datetime | None = None
+        if (
+            per_day > 0
+            and not before_ready
+            and not urgent
+            and not start_fill
+            and shower_hours is not None
+            and self._preshower_day != day_start
+            and max(0.0, per_day - taken) > capacity - HW_COVER_SHORT_IN_SHOWER_HOUR + _EPS
+        ):
+            pre_by = self._next_shower_hour(local, day_start, shower_hours)
+            pre_window = self._preshower_window(
+                local=local, heat_by=pre_by, tank_temp=tank_temp,
+                default_hw_temp=default_hw_temp, extended_temp=extended_temp,
+                price_adder=price_adder, strained=strained, shower_hours=shower_hours,
+                prices_today=prices_today, prices_tomorrow=prices_tomorrow,
+            )
+        if pre_window is not None:
+            heat_by = pre_by
+            top_target = min(extended_temp or target, MAX_HW_TEMP)
         if heat_by is not None:
-            minutes = production_minutes(tank_temp, target)
+            minutes = production_minutes(tank_temp, top_target)
         if urgent:
             start_heat = True
             window.update(
@@ -1025,7 +1057,7 @@ class HwPlanner:
                 planned_start=local, planned_end=local + timedelta(minutes=minutes),
             )
         elif heat_by is not None and not start_fill:
-            heat_window = cheapest_window(
+            heat_window = pre_window or cheapest_window(
                 local, heat_by, minutes, prices_today, prices_tomorrow,
                 earliest=heat_by - timedelta(hours=HW_TOP_UP_WINDOW_HOURS),
                 price_adder=price_adder,
@@ -1035,7 +1067,7 @@ class HwPlanner:
             window.update(
                 planned_kind="top_up", price_basis=heat_window.basis,
                 latest_start=heat_window.latest_start, estimated_minutes=minutes,
-                planned_target=target,
+                planned_target=top_target,
                 planned_start=begin, planned_end=begin + timedelta(minutes=minutes),
             )
         # Tank nearly empty and a shower is due (or the daily fill can wait
@@ -1074,6 +1106,7 @@ class HwPlanner:
                 self.producing_mode = HwMode.SHOWER_REFILL
                 self.producing_kind = "boost"
                 self.producing_comfort = True
+                self.producing_optional = False
                 self.blocked_until = None
                 self.deferred_since = None
                 _LOGGER.info(
@@ -1196,7 +1229,10 @@ class HwPlanner:
                     HwMode.SHOWER_RESERVE, HW_RESERVE_TEMP_C, "deferred", gate, **window
                 )
             mode = HwMode.SHOWER_REFILL if kind == "refill" else HwMode.PLANNED_PRODUCTION
-            produce_to = fill_target if kind == "fill" else target
+            produce_to = fill_target if kind == "fill" else top_target if kind == "top_up" else target
+            self.producing_optional = kind == "top_up" and pre_window is not None
+            if self.producing_optional:
+                self._preshower_day = day_start
             self.producing_since = now
             self.producing_mode = mode
             self.producing_target = produce_to
@@ -1303,6 +1339,62 @@ class HwPlanner:
         return default
 
     @staticmethod
+    def _preshower_window(
+        *,
+        local: datetime,
+        heat_by: datetime | None,
+        tank_temp: float,
+        default_hw_temp: float,
+        extended_temp: float | None,
+        price_adder: float,
+        strained: bool,
+        shower_hours: tuple[int, ...],
+        prices_today: tuple[float, ...],
+        prices_tomorrow: tuple[float, ...],
+    ) -> Window | None:
+        """Cheapest window to heat to ``extended_temp`` before ``heat_by``, or
+        None when that is not worth it (HW_PRESHOWER_WINDOW_HOURS).
+
+        Same price rule as the extended daily fill: on the total price at
+        most HW_EXTENDED_PRICE_SHARE of the shower hours still ahead today
+        (the water would otherwise be reheated between the showers then), and
+        at least HW_EXTENDED_MIN_DIFF_ORE cheaper in spot. Not while the
+        compressor is at maximum for the house.
+        """
+        default = min(default_hw_temp, MAX_HW_TEMP)
+        if extended_temp is None or heat_by is None or heat_by <= local or strained:
+            return None
+        extended = min(extended_temp, MAX_HW_TEMP)
+        if extended <= default or len(prices_today) != QUARTERS_PER_DAY:
+            return None
+        if tank_temp >= extended - HW_FULL_BELOW_DEFAULT_C:
+            return None
+        if heat_by.date() == local.date():
+            day = prices_today
+        elif len(prices_tomorrow) == QUARTERS_PER_DAY:
+            day = prices_tomorrow
+        else:
+            return None
+        use = [day[h * 4 + q] for h in shower_hours if h >= heat_by.hour for q in range(4)]
+        if not use:
+            return None
+        minutes = production_minutes(tank_temp, extended)
+        win = cheapest_window(
+            local, heat_by, minutes, prices_today, prices_tomorrow,
+            earliest=heat_by - timedelta(hours=HW_PRESHOWER_WINDOW_HOURS),
+            price_adder=price_adder,
+        )
+        avg = win.average_from(max(local, win.start))
+        use_avg = sum(use) / len(use)
+        if (
+            avg is not None
+            and avg + price_adder <= HW_EXTENDED_PRICE_SHARE * (use_avg + price_adder)
+            and use_avg - avg >= HW_EXTENDED_MIN_DIFF_ORE
+        ):
+            return win
+        return None
+
+    @staticmethod
     def _next_shower_hour(
         local: datetime, day_start: datetime, shower_hours: tuple[int, ...] | None
     ) -> datetime | None:
@@ -1350,6 +1442,9 @@ class HwPlanner:
             # Extended fill: the part above default is optional, never on
             # the elpatron.
             return self._end(now, "completed")
+        if aux_on and in_hw and self.producing_optional:
+            # Pre-shower top-up to 55 °C is a price play; never on the elpatron.
+            return self._end(now, "stopped: elpatron came on")
         if aux_on and in_hw and self.producing_comfort:
             # The shower is near: pause, let the compressor serve the heating
             # so the deficit that called the elpatron shrinks, then resume.
@@ -1405,6 +1500,7 @@ class HwPlanner:
         self._hw_seen = None
         self._judge_from = None
         self.producing_comfort = False
+        self.producing_optional = False
         self.pause_until = None
         self.blocked_until = (
             now + timedelta(minutes=block_minutes) if block_minutes else None

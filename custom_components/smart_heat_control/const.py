@@ -449,6 +449,15 @@ HW_SHOWER_HOUR_SHARE = 0.08
 # quarter costs: made at lunch it is 2 °C down again by the evening. It goes
 # in the cheapest window within this long before the shower hour.
 HW_TOP_UP_WINDOW_HOURS = 3
+# Pre-shower top-up to HW_EXTENDED_TEMP_C (0.12.0): before the first shower of
+# the day, when a full tank at default cannot hold all of today's showers, the
+# tank is heated to 55 °C in the cheapest window this long before the first
+# shower hour — if that is cheap enough against the shower hours (the extended
+# fill's rule, HW_EXTENDED_PRICE_SHARE / HW_EXTENDED_MIN_DIFF_ORE) and the
+# compressor is not at maximum. Longer than HW_TOP_UP_WINDOW_HOURS: 55 °C has
+# margin for the ~0.3 °C/h it loses, and midday is often the cheap part
+# (14 of 42 days Oct–Dec 2026). Once per shower day.
+HW_PRESHOWER_WINDOW_HOURS = 6
 # Price tolerance: a run whose average price is within this share of the
 # cheapest run's counts as cheap enough (at least this share of the price
 # range in the horizon, so a flat night is all acceptable). Production starts
