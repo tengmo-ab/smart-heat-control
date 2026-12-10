@@ -85,12 +85,11 @@ from datetime import datetime, timedelta, tzinfo
 from typing import Any
 
 from .const import (
-    HW_ABOVE_DEFAULT_MAX_SHARE,
-    HW_ABOVE_DEFAULT_SHARE_PER_C,
     HW_AUX_ABORT_BLOCK_MINUTES,
     HW_AUX_PAUSE_MINUTES,
     HW_AUX_GUARD_AUX_ON_W,
     HW_BOOST_MAX_MINUTES,
+    HW_COLD_WATER_C,
     HW_COMPLETE_BELOW_TARGET_C,
     HW_COVER_SHORT_IN_SHOWER_HOUR,
     HW_COVER_SHORT_SHOWERS,
@@ -108,12 +107,17 @@ from .const import (
     HW_EARLY_STOP_BLOCK_MINUTES,
     HW_EARLY_STOP_GRACE_MINUTES,
     HW_TIMESHARE_GRACE_MINUTES,
+    HW_TIMESHARE_HEATING_SHARE,
+    HW_TIMESHARE_PAUSE_MINUTES,
+    HW_TIMESHARE_RUN_MINUTES,
+    HW_TOPUP_COP,
     HW_EXTENDED_MIN_DIFF_ORE,
     HW_EXTENDED_PRICE_SHARE,
     HW_EVENT_HISTORY_DAYS,
     HW_FILL_WINDOW_HOURS,
     HW_FULL_BELOW_DEFAULT_C,
     HW_HEAT_RATE_C_PER_MIN,
+    HW_HOT_EXTRA_LOSS,
     HW_LOW_TANK_SHOWERS,
     HW_MAX_AUX_ABORTS,
     HW_MAX_DEFER_HOURS,
@@ -124,6 +128,7 @@ from .const import (
     HW_PRICE_TOLERANCE_ORE,
     HW_PRICE_TOLERANCE_SHARE,
     HW_PRICE_TOLERANCE_SPREAD_SHARE,
+    HW_PRESHOWER_MAX_ATTEMPTS,
     HW_PRESHOWER_WINDOW_HOURS,
     HW_PRODUCTION_TIMEOUT_HOURS,
     HW_PROFILE_MIN_EVENTS,
@@ -163,14 +168,12 @@ def tank_capacity(temp: float, showers_per_tank: float, default_hw_temp: float) 
 
     ``showers_per_tank`` at the default hot-water temperature, nothing at
     HW_USABLE_MIN_TEMP_C, linear in between. Above default only the mixing
-    gain is credited (hotter water, less of it per shower): a little, capped.
+    gain is credited (hotter water, less of it per 40 °C shower):
+    (temp − cold water) / (default − cold water).
     """
     floor = min(HW_USABLE_MIN_TEMP_C, default_hw_temp - 5.0)
     if temp > default_hw_temp:
-        share = min(
-            1.0 + HW_ABOVE_DEFAULT_SHARE_PER_C * (temp - default_hw_temp),
-            HW_ABOVE_DEFAULT_MAX_SHARE,
-        )
+        share = (temp - HW_COLD_WATER_C) / (default_hw_temp - HW_COLD_WATER_C)
     else:
         share = max(0.0, (temp - floor) / (default_hw_temp - floor))
     return showers_per_tank * share
@@ -191,7 +194,7 @@ def boost_target(
     if want <= capacity:
         temp = floor + (want / capacity) * (default_hw_temp - floor)
     else:
-        temp = default_hw_temp + (want / capacity - 1.0) / HW_ABOVE_DEFAULT_SHARE_PER_C
+        temp = HW_COLD_WATER_C + (want / capacity) * (default_hw_temp - HW_COLD_WATER_C)
     return float(min(math.ceil(temp - _EPS), max_temp))
 
 
@@ -638,11 +641,56 @@ class HwPlan:
     producing_kind: str | None = None
 
 
-def production_minutes(tank_temp: float, target_temp: float) -> int:
-    """Estimated run time to heat the tank sensor to target, in whole quarters."""
+def production_minutes(tank_temp: float, target_temp: float, timeshare: bool = False) -> int:
+    """Estimated run time to heat the tank sensor to target, in whole quarters.
+
+    ``timeshare``: the pump is busy heating the house, so it serves hot water
+    in HW_TIMESHARE_RUN_MINUTES runs with HW_TIMESHARE_PAUSE_MINUTES of
+    heating between them.
+    """
     minutes = HW_PRODUCTION_MARGIN_MINUTES + max(0.0, target_temp - tank_temp) / HW_HEAT_RATE_C_PER_MIN
+    if timeshare and minutes > HW_TIMESHARE_RUN_MINUTES:
+        pauses = math.ceil(minutes / HW_TIMESHARE_RUN_MINUTES) - 1
+        minutes += pauses * HW_TIMESHARE_PAUSE_MINUTES
     minutes = min(max(minutes, HW_PRODUCTION_MIN_MINUTES), HW_PRODUCTION_MAX_MINUTES)
     return int(math.ceil(minutes / 15.0) * 15)
+
+
+def hot_target(
+    *,
+    fill_avg: float,
+    use_avg: float,
+    price_adder: float,
+    default: float,
+    extended: float,
+    hot: float | None,
+    strained: bool,
+    strain_persistent: bool,
+) -> float:
+    """How hot to heat now for later use: default, ``extended`` (55 °C on the
+    compressor) or ``hot`` (60 °C, the last part on the elpatron).
+
+    ``fill_avg`` is the price now (spot), ``use_avg`` the price when the
+    water would otherwise be heated (the shower hours). See
+    HW_EXTENDED_PRICE_SHARE and HW_HOT_MAX_TEMP_C in const.
+    """
+    if use_avg - fill_avg < HW_EXTENDED_MIN_DIFF_ORE:
+        return default
+    cop_later = 1.0 if strain_persistent else HW_TOPUP_COP
+    if (
+        hot is not None
+        and hot > extended
+        and (fill_avg + price_adder) * (1.0 + HW_HOT_EXTRA_LOSS)
+        <= (use_avg + price_adder) / cop_later
+    ):
+        return hot
+    if (
+        not strained
+        and extended > default
+        and fill_avg + price_adder <= HW_EXTENDED_PRICE_SHARE * (use_avg + price_adder)
+    ):
+        return extended
+    return default
 
 
 @dataclass(frozen=True, slots=True)
@@ -790,8 +838,17 @@ class HwPlanner:
         self.producing_comfort: bool = False
         self.pause_until: datetime | None = None
         self._boost_requested: bool = False
-        # Shower day (its 04:00 start) of the last pre-shower top-up to 55 °C.
+        # Shower day (its 04:00 start) whose pre-shower top-up completed, the
+        # day of the one running, and today's tries.
         self._preshower_day: datetime | None = None
+        self._preshower_running_day: datetime | None = None
+        self._preshower_try_day: datetime | None = None
+        self._preshower_tries: int = 0
+        # The running production may use the elpatron (60 °C step).
+        self.producing_aux_ok: bool = False
+        # The pump went to Heating/Defrosting since it last made hot water:
+        # it is sharing the compressor, not finished (Idle after that too).
+        self._timeshare_seen: bool = False
         # The running production is optional (pre-shower top-up): the
         # elpatron simply ends it.
         self.producing_optional: bool = False
@@ -816,7 +873,12 @@ class HwPlanner:
         self.pause_until = None
         self._boost_requested = False
         self._preshower_day = None
+        self._preshower_running_day = None
+        self._preshower_try_day = None
+        self._preshower_tries = 0
         self.producing_optional = False
+        self.producing_aux_ok = False
+        self._timeshare_seen = False
 
     @property
     def producing(self) -> bool:
@@ -843,6 +905,8 @@ class HwPlanner:
         paused: bool,
         extended_temp: float | None = None,
         price_adder: float = 0.0,
+        hot_temp: float | None = None,
+        heating_share: float | None = None,
     ) -> HwPlan:
         """Advance one cycle.
 
@@ -852,9 +916,14 @@ class HwPlanner:
         is neither judged nor ended on what the pump does meanwhile.
 
         ``extended_temp``: what a cheap daily fill may heat to (None = never
-        above default). ``price_adder``: tax and fees on top of spot, for
-        comparing prices as what they cost.
+        above default). ``hot_temp``: the elpatron step above it (60 °C) when
+        that is cheap enough even at COP 1. ``price_adder``: tax and fees on
+        top of spot, for comparing prices as what they cost.
+        ``heating_share``: share of the last hour the pump spent heating the
+        house — above HW_TIMESHARE_HEATING_SHARE productions are planned with
+        the pump's heating pauses.
         """
+        timeshare = heating_share is not None and heating_share >= HW_TIMESHARE_HEATING_SHARE
         local = now.astimezone(tz)
         day_start = local.replace(
             hour=HW_DAY_START_HOUR, minute=0, second=0, microsecond=0
@@ -1004,11 +1073,12 @@ class HwPlanner:
             fill_target = self._fill_target(
                 local=local, ready_by=ready_by, tank_temp=tank_temp,
                 default_hw_temp=default_hw_temp, extended_temp=extended_temp,
-                price_adder=price_adder,
-                strained=strained, shower_hours=shower_hours, prices_today=prices_today,
+                hot_temp=hot_temp, price_adder=price_adder,
+                strained=strained, strain_persistent=strain_persistent, timeshare=timeshare,
+                shower_hours=shower_hours, prices_today=prices_today,
                 prices_tomorrow=prices_tomorrow,
             )
-            minutes = production_minutes(tank_temp, fill_target)
+            minutes = production_minutes(tank_temp, fill_target, timeshare)
             fill_window = cheapest_window(
                 local, ready_by, minutes, prices_today, prices_tomorrow,
                 earliest=ready_by - timedelta(hours=HW_FILL_WINDOW_HOURS),
@@ -1023,8 +1093,13 @@ class HwPlanner:
                 planned_start=begin, planned_end=begin + timedelta(minutes=minutes),
                 planned_target=fill_target,
             )
-        # Before the first shower of the day: heat to 55 °C in a cheap window
-        # when a full tank at default cannot hold all of today's showers.
+        # Before the first shower of the day: heat to 55 or 60 °C in a cheap
+        # window when a full tank at default cannot hold all of today's
+        # showers. Done for the day when it completes (or after
+        # HW_PRESHOWER_MAX_ATTEMPTS tries).
+        if self._preshower_try_day != day_start:
+            self._preshower_try_day = day_start
+            self._preshower_tries = 0
         top_target = target
         pre_window: Window | None = None
         pre_by: datetime | None = None
@@ -1035,20 +1110,24 @@ class HwPlanner:
             and not start_fill
             and shower_hours is not None
             and self._preshower_day != day_start
+            and self._preshower_tries < HW_PRESHOWER_MAX_ATTEMPTS
             and max(0.0, per_day - taken) > capacity - HW_COVER_SHORT_IN_SHOWER_HOUR + _EPS
         ):
             pre_by = self._next_shower_hour(local, day_start, shower_hours)
-            pre_window = self._preshower_window(
+            pre = self._preshower_plan(
                 local=local, heat_by=pre_by, tank_temp=tank_temp,
                 default_hw_temp=default_hw_temp, extended_temp=extended_temp,
-                price_adder=price_adder, strained=strained, shower_hours=shower_hours,
-                prices_today=prices_today, prices_tomorrow=prices_tomorrow,
+                hot_temp=hot_temp, price_adder=price_adder, strained=strained,
+                strain_persistent=strain_persistent, timeshare=timeshare,
+                shower_hours=shower_hours, prices_today=prices_today,
+                prices_tomorrow=prices_tomorrow,
             )
+            if pre is not None:
+                pre_window, top_target = pre
         if pre_window is not None:
             heat_by = pre_by
-            top_target = min(extended_temp or target, MAX_HW_TEMP)
         if heat_by is not None:
-            minutes = production_minutes(tank_temp, top_target)
+            minutes = production_minutes(tank_temp, top_target, timeshare)
         if urgent:
             start_heat = True
             window.update(
@@ -1107,6 +1186,7 @@ class HwPlanner:
                 self.producing_kind = "boost"
                 self.producing_comfort = True
                 self.producing_optional = False
+                self.producing_aux_ok = False
                 self.blocked_until = None
                 self.deferred_since = None
                 _LOGGER.info(
@@ -1211,7 +1291,11 @@ class HwPlanner:
                     can_wait = heat_window is not None and heat_window.ok_after(local)
             else:
                 can_wait = True
-            if not critical and can_wait:
+            # The pre-shower top-up is optional: after a stopped try it waits
+            # out the block even with no cheaper start left.
+            if self.blocked_until is not None and kind == "top_up" and pre_window is not None:
+                gate = "Waiting after a stopped production"
+            elif not critical and can_wait:
                 if self.blocked_until is not None:
                     gate = "Waiting after a stopped production"
                 elif strained and not strain_persistent:
@@ -1232,7 +1316,10 @@ class HwPlanner:
             produce_to = fill_target if kind == "fill" else top_target if kind == "top_up" else target
             self.producing_optional = kind == "top_up" and pre_window is not None
             if self.producing_optional:
-                self._preshower_day = day_start
+                self._preshower_tries += 1
+                self._preshower_running_day = day_start
+            # The elpatron step (60 °C) was priced as elpatron heat: it may run.
+            self.producing_aux_ok = produce_to > min(extended_temp or target, MAX_HW_TEMP)
             self.producing_since = now
             self.producing_mode = mode
             self.producing_target = produce_to
@@ -1290,27 +1377,30 @@ class HwPlanner:
         tank_temp: float,
         default_hw_temp: float,
         extended_temp: float | None,
+        hot_temp: float | None,
         price_adder: float,
         strained: bool,
+        strain_persistent: bool,
+        timeshare: bool,
         shower_hours: tuple[int, ...] | None,
         prices_today: tuple[float, ...],
         prices_tomorrow: tuple[float, ...],
     ) -> float:
-        """Default, or ``extended_temp`` when the fill is cheap enough
-        compared with the hours the water will be used in (see
-        HW_EXTENDED_PRICE_SHARE).
+        """Default, ``extended_temp`` (55 °C) or ``hot_temp`` (60 °C) for the
+        daily fill, by how cheap it is against the hours the water will be
+        used in (``hot_target``).
 
-        Not while the compressor is at maximum for the house: the extra
+        55 °C not while the compressor is at maximum for the house: the extra
         minutes of hot water would come out of the heating, and the elpatron
-        tends to follow.
+        tends to follow. 60 °C is priced as elpatron heat anyway — on a cold
+        day (maximum for hours) it is what the water would cost later too.
         """
         default = min(default_hw_temp, MAX_HW_TEMP)
-        if extended_temp is None:
+        if extended_temp is None or len(prices_today) != QUARTERS_PER_DAY:
             return default
         extended = min(extended_temp, MAX_HW_TEMP)
-        if strained or extended <= default or len(prices_today) != QUARTERS_PER_DAY:
-            return default
-        minutes = production_minutes(tank_temp, extended)
+        hot = min(hot_temp, MAX_HW_TEMP) if hot_temp is not None else None
+        minutes = production_minutes(tank_temp, hot or extended, timeshare)
         fill = cheapest_window(
             local, ready_by, minutes, prices_today, prices_tomorrow,
             earliest=ready_by - timedelta(hours=HW_FILL_WINDOW_HOURS),
@@ -1328,47 +1418,43 @@ class HwPlanner:
         use = [day[h * 4 + q] for h in hours for q in range(4)]
         if fill_avg is None or not use:
             return default
-        use_avg = sum(use) / len(use)
-        # Compared on the total price (what a kWh costs), plus a minimum
-        # spot difference so the gain is worth having.
-        if (
-            fill_avg + price_adder <= HW_EXTENDED_PRICE_SHARE * (use_avg + price_adder)
-            and use_avg - fill_avg >= HW_EXTENDED_MIN_DIFF_ORE
-        ):
-            return extended
-        return default
+        return hot_target(
+            fill_avg=fill_avg, use_avg=sum(use) / len(use), price_adder=price_adder,
+            default=default, extended=extended, hot=hot,
+            strained=strained, strain_persistent=strain_persistent,
+        )
 
     @staticmethod
-    def _preshower_window(
+    def _preshower_plan(
         *,
         local: datetime,
         heat_by: datetime | None,
         tank_temp: float,
         default_hw_temp: float,
         extended_temp: float | None,
+        hot_temp: float | None,
         price_adder: float,
         strained: bool,
+        strain_persistent: bool,
+        timeshare: bool,
         shower_hours: tuple[int, ...],
         prices_today: tuple[float, ...],
         prices_tomorrow: tuple[float, ...],
-    ) -> Window | None:
-        """Cheapest window to heat to ``extended_temp`` before ``heat_by``, or
-        None when that is not worth it (HW_PRESHOWER_WINDOW_HOURS).
+    ) -> tuple[Window, float] | None:
+        """Cheapest window before ``heat_by`` and how hot to heat in it (55 or
+        60 °C), or None when it is not worth it (HW_PRESHOWER_WINDOW_HOURS).
 
-        Same price rule as the extended daily fill: on the total price at
-        most HW_EXTENDED_PRICE_SHARE of the shower hours still ahead today
-        (the water would otherwise be reheated between the showers then), and
-        at least HW_EXTENDED_MIN_DIFF_ORE cheaper in spot. Not while the
-        compressor is at maximum for the house.
+        Same price rule as the daily fill (``hot_target``), against the
+        shower hours still ahead today — the water would otherwise be
+        reheated between the showers then.
         """
         default = min(default_hw_temp, MAX_HW_TEMP)
-        if extended_temp is None or heat_by is None or heat_by <= local or strained:
+        if extended_temp is None or heat_by is None or heat_by <= local:
+            return None
+        if len(prices_today) != QUARTERS_PER_DAY:
             return None
         extended = min(extended_temp, MAX_HW_TEMP)
-        if extended <= default or len(prices_today) != QUARTERS_PER_DAY:
-            return None
-        if tank_temp >= extended - HW_FULL_BELOW_DEFAULT_C:
-            return None
+        hot = min(hot_temp, MAX_HW_TEMP) if hot_temp is not None else None
         if heat_by.date() == local.date():
             day = prices_today
         elif len(prices_tomorrow) == QUARTERS_PER_DAY:
@@ -1378,20 +1464,29 @@ class HwPlanner:
         use = [day[h * 4 + q] for h in shower_hours if h >= heat_by.hour for q in range(4)]
         if not use:
             return None
-        minutes = production_minutes(tank_temp, extended)
-        win = cheapest_window(
-            local, heat_by, minutes, prices_today, prices_tomorrow,
-            earliest=heat_by - timedelta(hours=HW_PRESHOWER_WINDOW_HOURS),
-            price_adder=price_adder,
-        )
-        avg = win.average_from(max(local, win.start))
         use_avg = sum(use) / len(use)
-        if (
-            avg is not None
-            and avg + price_adder <= HW_EXTENDED_PRICE_SHARE * (use_avg + price_adder)
-            and use_avg - avg >= HW_EXTENDED_MIN_DIFF_ORE
-        ):
-            return win
+        for candidate in (hot, extended):
+            if candidate is None or candidate <= default:
+                continue
+            if tank_temp >= candidate - HW_FULL_BELOW_DEFAULT_C:
+                continue
+            win = cheapest_window(
+                local, heat_by, production_minutes(tank_temp, candidate, timeshare),
+                prices_today, prices_tomorrow,
+                earliest=heat_by - timedelta(hours=HW_PRESHOWER_WINDOW_HOURS),
+                price_adder=price_adder,
+            )
+            avg = win.average_from(max(local, win.start))
+            if avg is None:
+                continue
+            chosen = hot_target(
+                fill_avg=avg, use_avg=use_avg, price_adder=price_adder,
+                default=default, extended=extended,
+                hot=candidate if candidate == hot else None,
+                strained=strained, strain_persistent=strain_persistent,
+            )
+            if chosen == candidate:
+                return win, candidate
         return None
 
     @staticmethod
@@ -1433,18 +1528,25 @@ class HwPlanner:
         in_hw = pump == PumpActivity.HOT_WATER
         if in_hw:
             self._hw_seen = now
+            self._timeshare_seen = False
+        elif pump in (PumpActivity.HEATING, PumpActivity.DEFROSTING) and self._hw_seen is not None:
+            self._timeshare_seen = True
 
         if not wanted:
             return self._end(now, "cancelled")
         if tank_temp >= self.producing_target - HW_COMPLETE_BELOW_TARGET_C:
             return self._end(now, "completed")
+        if self.producing_aux_ok:
+            aux_on = False  # 60 °C was priced as elpatron heat
         if aux_on and in_hw and tank_temp >= base_target - HW_COMPLETE_BELOW_TARGET_C:
             # Extended fill: the part above default is optional, never on
             # the elpatron.
             return self._end(now, "completed")
         if aux_on and in_hw and self.producing_optional:
             # Pre-shower top-up to 55 °C is a price play; never on the elpatron.
-            return self._end(now, "stopped: elpatron came on")
+            return self._end(
+                now, "stopped: elpatron came on", block_minutes=HW_AUX_ABORT_BLOCK_MINUTES
+            )
         if aux_on and in_hw and self.producing_comfort:
             # The shower is near: pause, let the compressor serve the heating
             # so the deficit that called the elpatron shrinks, then resume.
@@ -1464,10 +1566,13 @@ class HwPlanner:
         if pump is not None and not in_hw:
             if self._hw_seen is not None:
                 # Back to Heating (or defrosting) with the setpoint still up
-                # is the RX95 sharing its compressor; it comes back.
+                # is the RX95 sharing its compressor; it comes back — also via
+                # Idle (Heating → Idle → hot water, 20-24 min). Idle straight
+                # from hot water is a short stop (defrost, restart: back
+                # within 6-9 min) or the pump finishing.
                 limit = (
                     HW_TIMESHARE_GRACE_MINUTES
-                    if pump in (PumpActivity.HEATING, PumpActivity.DEFROSTING)
+                    if self._timeshare_seen or pump in (PumpActivity.HEATING, PumpActivity.DEFROSTING)
                     else HW_EARLY_STOP_GRACE_MINUTES
                 )
                 since = self._hw_seen
@@ -1499,8 +1604,12 @@ class HwPlanner:
         self.producing_kind = None
         self._hw_seen = None
         self._judge_from = None
+        if self.producing_optional and result == "completed":
+            self._preshower_day = self._preshower_running_day
         self.producing_comfort = False
         self.producing_optional = False
+        self.producing_aux_ok = False
+        self._timeshare_seen = False
         self.pause_until = None
         self.blocked_until = (
             now + timedelta(minutes=block_minutes) if block_minutes else None

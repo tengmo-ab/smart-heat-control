@@ -66,6 +66,7 @@ from .const import (
     HW_AUX_GUARD_AUX_ON_W,
     HW_AUX_GUARD_EVENT_MIN_INTERVAL_SECONDS,
     HW_EXTENDED_TEMP_C,
+    HW_HOT_MAX_TEMP_C,
     HW_REDUCTION_HEATING_TIMEOUT_HOURS,
     HW_REDUCTION_NO_HEATING_TIMEOUT_MINUTES,
     HW_REDUCTION_TRIGGER_HOURS,
@@ -946,6 +947,8 @@ class SmartHeatControlCoordinator(DataUpdateCoordinator[FullDecision]):
             paused=hw_plan_paused(inputs, computed),
             extended_temp=HW_EXTENDED_TEMP_C,
             price_adder=self.price_adder,
+            hot_temp=HW_HOT_MAX_TEMP_C,
+            heating_share=inputs.heating_duration_last_hour,
         )
         self._hw_plan = plan
         if tracker.dirty:

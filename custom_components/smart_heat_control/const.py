@@ -396,9 +396,10 @@ HW_PROFILE_MIN_EVENTS = 8
 # its tail to the mixing zone, and the household judges by the last minutes.)
 HW_USABLE_MIN_TEMP_C = 40.0
 # Above default only the mixing gain counts (hotter water, less of it in each
-# shower): 4 % per degree, at most 25 % — 55 °C at default 50 is 1.2 tanks.
-HW_ABOVE_DEFAULT_SHARE_PER_C = 0.04
-HW_ABOVE_DEFAULT_MAX_SHARE = 1.25
+# 40 °C shower): (T - cold water) / (default - cold water). With 8 °C winter
+# mains water and default 50: 55 °C = 1.12 tanks, 60 °C = 1.24 (0.13.0; was
+# 4 %/°C capped at 25 %, which overstated 55 °C and gave 56-60 °C nothing).
+HW_COLD_WATER_C = 8.0
 # Standby loss of the hot water at the top while the sensor (bottom) no longer
 # shows it, i.e. after a tapping. Measured 0.25-0.4 °C/h at 45-50 °C.
 HW_STANDBY_LOSS_C_PER_HOUR = 0.3
@@ -458,6 +459,9 @@ HW_TOP_UP_WINDOW_HOURS = 3
 # margin for the ~0.3 °C/h it loses, and midday is often the cheap part
 # (14 of 42 days Oct–Dec 2026). Once per shower day.
 HW_PRESHOWER_WINDOW_HOURS = 6
+# The day's pre-shower top-up counts as done when it completes; a failed try
+# (pump did not start, elpatron) may be repeated once if still cheap.
+HW_PRESHOWER_MAX_ATTEMPTS = 2
 # Price tolerance: a run whose average price is within this share of the
 # cheapest run's counts as cheap enough (at least this share of the price
 # range in the horizon, so a flat night is all acceptable). Production starts
@@ -478,6 +482,16 @@ HW_PRICE_TOLERANCE_ORE = 15.0
 # is worth having (1 kWh of heat: 40 öre spot difference is ~0.3 kr). Above
 # ~55 °C the elpatron takes over (COP 1): not worth it, hence not 60 °C.
 HW_EXTENDED_TEMP_C = 55.0
+# 55 -> 60 °C is the RX95's elpatron (COP 1), so it pays only when the heat it
+# stores would otherwise cost more than 1/COP as much later (0.13.0): on the
+# total price (fill + adder) * (1 + HW_HOT_EXTRA_LOSS) <= (use + adder) /
+# COP_later, COP_later = HW_TOPUP_COP normally and 1 on a cold day (compressor
+# at maximum for hours: heat taken later comes from the elpatron anyway), and
+# at least HW_EXTENDED_MIN_DIFF_ORE cheaper in spot. The extra standby loss at
+# 60 °C mostly heats the house in winter, hence the small allowance.
+HW_HOT_MAX_TEMP_C = 60.0
+HW_TOPUP_COP = 2.5
+HW_HOT_EXTRA_LOSS = 0.1
 HW_EXTENDED_PRICE_SHARE = 0.8
 HW_EXTENDED_MIN_DIFF_ORE = 40.0
 # Setpoint between productions. The pump's own minimum: it tops up as rarely
@@ -508,6 +522,13 @@ HW_EARLY_STOP_BLOCK_MINUTES = 30
 # such runs had the setpoint dropped by the 15 min grace before the pump came
 # back (9 Dec: the night fill ended at 43.6 and 48.7 °C instead of 50).
 HW_TIMESHARE_GRACE_MINUTES = 30
+# Production time with the compressor shared (0.13.0): with the pump on
+# heating more than HW_TIMESHARE_HEATING_SHARE of the last hour, every
+# HW_TIMESHARE_RUN_MINUTES of hot water is followed by ~HW_TIMESHARE_PAUSE_MINUTES
+# of heating, so a 50 min reheat takes ~90 min and the window must fit that.
+HW_TIMESHARE_HEATING_SHARE = 0.5
+HW_TIMESHARE_RUN_MINUTES = 20
+HW_TIMESHARE_PAUSE_MINUTES = 20
 # Pump never entered hot-water mode this long after the setpoint was raised.
 # Longer than MODE_REENTRY_COOLDOWN_SECONDS: the anti-flap layer may hold the
 # raised setpoint back that long, and that is not the pump refusing.
