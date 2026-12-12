@@ -967,6 +967,11 @@ class SmartHeatControlCoordinator(DataUpdateCoordinator[FullDecision]):
         self._hw_planner.request_boost()
         await self.async_request_refresh()
 
+    async def async_cancel_boost(self) -> None:
+        """Cancel Boost button: undo Boost One Shower."""
+        self._hw_planner.cancel_boost()
+        await self.async_request_refresh()
+
     def _log_draw(self, draw: Draw) -> None:
         _LOGGER.info(
             "SHC hot water: tapping %.1f -> %.1f °C in %.0f min (%.1f shower)",

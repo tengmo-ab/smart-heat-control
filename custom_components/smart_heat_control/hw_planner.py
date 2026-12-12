@@ -838,6 +838,7 @@ class HwPlanner:
         self.producing_comfort: bool = False
         self.pause_until: datetime | None = None
         self._boost_requested: bool = False
+        self._cancel_boost_requested: bool = False
         # Shower day (its 04:00 start) whose pre-shower top-up completed, the
         # day of the one running, and today's tries.
         self._preshower_day: datetime | None = None
@@ -856,6 +857,18 @@ class HwPlanner:
     def request_boost(self) -> None:
         """Boost One Shower: heat for one more shower at the next cycle."""
         self._boost_requested = True
+        self._cancel_boost_requested = False
+
+    def cancel_boost(self) -> None:
+        """Cancel Boost: undo Boost One Shower at the next cycle.
+
+        A running boost ends ("boost cancelled") and the planner decides
+        afresh in the same cycle, as if the button had never been pressed —
+        a top-up or refill it would have made anyway still starts. A boost
+        requested but not yet started is dropped.
+        """
+        self._boost_requested = False
+        self._cancel_boost_requested = True
 
     def reset(self) -> None:
         """Forget any running production (planner switched off)."""
@@ -872,6 +885,7 @@ class HwPlanner:
         self.producing_comfort = False
         self.pause_until = None
         self._boost_requested = False
+        self._cancel_boost_requested = False
         self._preshower_day = None
         self._preshower_running_day = None
         self._preshower_try_day = None
@@ -1160,6 +1174,13 @@ class HwPlanner:
             )
         )
         aux_on = aux_power_w is not None and aux_power_w >= HW_AUX_GUARD_AUX_ON_W
+
+        # ---- Cancel Boost (button) ----------------------------------------
+        if self._cancel_boost_requested:
+            self._cancel_boost_requested = False
+            if self.producing and self.producing_kind == "boost":
+                self._end(now, "boost cancelled")
+                _LOGGER.info("SHC hot-water planner: boost cancelled")
 
         # ---- Boost One Shower (button) ----------------------------------
         if self._boost_requested:
