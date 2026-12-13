@@ -118,6 +118,14 @@ from .const import (
     HW_EVENT_HISTORY_DAYS,
     HW_FILL_WINDOW_HOURS,
     HW_FULL_BELOW_DEFAULT_C,
+    HW_HIDDEN_BELOW_SETPOINT_C,
+    HW_HIDDEN_COMPRESSOR_MAX_RATE,
+    HW_HIDDEN_ELPATRON_MAX_RATE,
+    HW_HIDDEN_ELPATRON_W,
+    HW_HIDDEN_HALF_MINUTES,
+    HW_HIDDEN_MIN_LOAD_PCT,
+    HW_HIDDEN_MIN_RUN_MINUTES,
+    HW_HIDDEN_WHOLE_MINUTES,
     HW_HEAT_RATE_C_PER_MIN,
     HW_HOT_EXTRA_LOSS,
     HW_LOW_TANK_SHOWERS,
@@ -213,8 +221,12 @@ class Draw:
     from_c: float
     to_c: float
     # Minutes the sensor fell at shower pace (HW_DRAW_ACTIVE_C_PER_MIN or
-    # faster). None for tappings stored before 0.13.2.
+    # faster). None for tappings stored before 0.13.2. For a hidden draw: the
+    # minutes the rise was held back.
     active_minutes: float | None = None
+    # A draw seen only as a held-back rise while the pump heated the tank
+    # (0.14.0): its shower equivalents, decided when it closed.
+    hidden: float | None = None
 
     @property
     def drop(self) -> float:
@@ -223,6 +235,8 @@ class Draw:
     @property
     def showers(self) -> float:
         """Shower equivalents: 1 for a shower/bath, 0.5 for a short one."""
+        if self.hidden is not None:
+            return self.hidden
         drop = self.drop
         if drop >= HW_DRAW_SHOWER_DROP_C or (
             drop >= HW_DRAW_COLD_MIN_DROP_C and self.to_c <= HW_DRAW_COLD_END_C
@@ -242,19 +256,35 @@ class Draw:
     def as_list(self) -> list[Any]:
         return [
             self.start.isoformat(), self.end.isoformat(), self.from_c, self.to_c,
-            self.active_minutes,
+            self.active_minutes, self.hidden,
         ]
 
     @classmethod
     def from_list(cls, raw: list[Any]) -> Draw:
         active = raw[4] if len(raw) > 4 else None
+        hidden = raw[5] if len(raw) > 5 else None
         return cls(
             datetime.fromisoformat(raw[0]),
             datetime.fromisoformat(raw[1]),
             float(raw[2]),
             float(raw[3]),
             float(active) if active is not None else None,
+            float(hidden) if hidden is not None else None,
         )
+
+
+@dataclass(frozen=True, slots=True)
+class HeatingState:
+    """What the pump was doing at a tank reading (for hidden draws).
+
+    ``target``: what the pump heats the tank to — the setpoint, or its
+    maximum while Extra hot water is on.
+    """
+
+    pump: PumpActivity | None
+    aux_power_w: float | None
+    load_pct: float | None
+    target: float | None
 
 
 class ShowerTracker:
@@ -288,15 +318,30 @@ class ShowerTracker:
         self._open: tuple[datetime, float] | None = None
         # Minutes at shower pace in the open tapping.
         self._active: float = 0.0
+        # Hidden draws (0.14.0): pump state at the previous reading, when the
+        # current hot-water run began, and the held-back rise in progress.
+        self._prev_heating: HeatingState | None = None
+        self._hw_since: datetime | None = None
+        self._hidden: tuple[datetime, float] | None = None
+        self._hidden_minutes: float = 0.0
         self._ready_hour: tuple[Any, int] | None = None
         self._shower_hours: tuple[Any, tuple[int, ...] | None] | None = None
 
     # -- feeding -----------------------------------------------------------
 
     def note_temp(
-        self, when: datetime, temp: float, default_hw_temp: float
+        self,
+        when: datetime,
+        temp: float,
+        default_hw_temp: float,
+        heating: HeatingState | None = None,
     ) -> Draw | None:
-        """Take one reading; return the tapping it closed, if any."""
+        """Take one reading; return the tapping it closed, if any.
+
+        ``heating``: what the pump is doing now, for draws hidden by the
+        heating (see HW_HIDDEN_* in const). Without it only falling readings
+        are seen.
+        """
         closed: Draw | None = None
         rising = False
         tapping = False
@@ -319,21 +364,105 @@ class ShowerTracker:
                 self._active = minutes
             elif not comparable:
                 self._account_unobserved(prev, when, temp)
+            hidden = self._note_hidden(prev, when, temp, minutes, rate, comparable)
+            if closed is None:
+                closed = hidden
+        if heating is not None:
+            if heating.pump == PumpActivity.HOT_WATER:
+                if self._hw_since is None:
+                    self._hw_since = when
+            else:
+                self._hw_since = None
+        self._prev_heating = heating
         self._prev = (when, temp)
         self._update_tank(when, temp, default_hw_temp, rising or prev is None, tapping)
         return closed
 
     def flush(self, now: datetime) -> Draw | None:
         """Close an open tapping that has had no new reading for a while."""
-        if self._open is None or self._prev is None:
+        if self._prev is None or (self._open is None and self._hidden is None):
             return None
         if now - self._prev[0] < timedelta(minutes=HW_DRAW_CLOSE_AFTER_MINUTES):
             return None
-        return self._close()
+        if self._open is not None:
+            return self._close()
+        return self._close_hidden()
+
+    def _note_hidden(
+        self,
+        prev: tuple[datetime, float],
+        when: datetime,
+        temp: float,
+        minutes: float,
+        rate: float,
+        comparable: bool,
+    ) -> Draw | None:
+        """Track a rise held back while the pump heats (a hidden draw).
+
+        Judged on the pump state at the start of the interval. Returns the
+        hidden draw this reading closed, if any.
+        """
+        h = self._prev_heating
+        held = False
+        if (
+            comparable
+            and self._open is None
+            and h is not None
+            and h.pump == PumpActivity.HOT_WATER
+            and self._hw_since is not None
+            and prev[0] - self._hw_since >= timedelta(minutes=HW_HIDDEN_MIN_RUN_MINUTES)
+            and h.load_pct is not None
+            and h.load_pct >= HW_HIDDEN_MIN_LOAD_PCT
+            and h.target is not None
+            and temp < h.target - HW_HIDDEN_BELOW_SETPOINT_C
+        ):
+            elpatron = h.aux_power_w is not None and h.aux_power_w >= HW_HIDDEN_ELPATRON_W
+            limit = HW_HIDDEN_ELPATRON_MAX_RATE if elpatron else HW_HIDDEN_COMPRESSOR_MAX_RATE
+            held = rate <= limit
+        if self._open is not None:
+            # The normal detector sees this one (the sensor is falling).
+            self._hidden = None
+            self._hidden_minutes = 0.0
+            return None
+        if held:
+            if self._hidden is None:
+                self._hidden = prev
+                self._hidden_minutes = 0.0
+            self._hidden_minutes += minutes
+            return None
+        if self._hidden is not None:
+            return self._close_hidden()
+        return None
+
+    def _hidden_showers(self) -> float:
+        if self._hidden_minutes >= HW_HIDDEN_WHOLE_MINUTES - _EPS:
+            return 1.0
+        if self._hidden_minutes >= HW_HIDDEN_HALF_MINUTES - _EPS:
+            return 0.5
+        return 0.0
+
+    def _close_hidden(self) -> Draw | None:
+        assert self._hidden is not None and self._prev is not None
+        showers = self._hidden_showers()
+        draw = Draw(
+            self._hidden[0], self._prev[0], self._hidden[1], self._prev[1],
+            self._hidden_minutes, showers,
+        )
+        self._hidden = None
+        self._hidden_minutes = 0.0
+        if showers <= 0.0:
+            return None
+        self.events.append(draw)
+        self.used_since_full += showers
+        self._ready_hour = None
+        self._shower_hours = None
+        self._prune(draw.end)
+        self.dirty = True
+        return draw
 
     @property
     def draw_in_progress(self) -> bool:
-        return self._open is not None
+        return self._open is not None or self._hidden is not None
 
     def _close(self) -> Draw | None:
         assert self._open is not None and self._prev is not None
@@ -458,6 +587,8 @@ class ShowerTracker:
 
     def pending_showers(self) -> float:
         """Shower equivalents of the tapping in progress, as far as it has come."""
+        if self._hidden is not None:
+            return self._hidden_showers()
         if self._open is None or self._prev is None:
             return 0.0
         return Draw(

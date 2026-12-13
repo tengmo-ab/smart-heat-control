@@ -312,6 +312,8 @@ class HotWaterPlannerSensor(
                         "from_c": d.from_c,
                         "to_c": d.to_c,
                         "showers": d.showers,
+                        # Seen only as a held-back rise while the pump heated.
+                        "hidden": d.hidden is not None,
                     }
                     for d in tracker.draws_since(plan.day_start)
                 ],

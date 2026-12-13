@@ -77,6 +77,7 @@ from .const import (
     LEGIONELLA_PASSIVE_EXIT_C,
     LEGIONELLA_PASSIVE_SUSTAIN_MINUTES,
     LEGIONELLA_PASSIVE_THRESHOLD_C,
+    MAX_HW_TEMP,
     MODE_REENTRY_COOLDOWN_SECONDS,
     QUARTERS_PER_DAY,
     ROLLING_SAMPLE_MIN_SPACING_SECONDS,
@@ -91,7 +92,7 @@ from .controller import (
     hw_priority_active,
 )
 from .hw_aux_guard import GuardCaps, HwAuxGuard
-from .hw_planner import Draw, HwPlan, HwPlanner, ShowerTracker
+from .hw_planner import Draw, HeatingState, HwPlan, HwPlanner, ShowerTracker
 from .models import ForecastDay, FullDecision, Inputs, Mode, PumpActivity
 
 _LOGGER = logging.getLogger(__name__)
@@ -973,12 +974,34 @@ class SmartHeatControlCoordinator(DataUpdateCoordinator[FullDecision]):
         await self.async_request_refresh()
 
     def _log_draw(self, draw: Draw) -> None:
+        if draw.hidden is not None:
+            _LOGGER.info(
+                "SHC hot water: hidden tapping while heating, rise held back %.0f min "
+                "(%.1f -> %.1f °C, %.1f shower)",
+                draw.active_minutes or 0.0, draw.from_c, draw.to_c, draw.showers,
+            )
+            return
         _LOGGER.info(
             "SHC hot water: tapping %.1f -> %.1f °C in %.0f min (%.1f shower)",
             draw.from_c,
             draw.to_c,
             (draw.end - draw.start).total_seconds() / 60,
             draw.showers,
+        )
+
+    def _heating_state(self) -> HeatingState:
+        """What the pump is doing, for showers hidden by its heating."""
+        hass = self.hass
+        cfg: dict[str, Any] = {**self.entry.data, **self.entry.options}
+        target = _read_float(hass, cfg.get(CONF_HOT_WATER_SETPOINT_NUMBER))
+        extra_id = cfg.get(CONF_HOT_WATER_EXTRA_SWITCH)
+        if extra_id and _read_bool(hass, extra_id):
+            target = MAX_HW_TEMP  # Extra hot water heats to the pump's maximum
+        return HeatingState(
+            pump=_read_pump_activity(hass, cfg.get(CONF_PUMP_ACTIVITY_SENSOR)),
+            aux_power_w=_read_float(hass, cfg.get(CONF_AUX_POWER_SENSOR)),
+            load_pct=_read_float(hass, cfg.get(CONF_COMPRESSOR_LOAD_SENSOR)),
+            target=target,
         )
 
     @callback
@@ -997,7 +1020,7 @@ class SmartHeatControlCoordinator(DataUpdateCoordinator[FullDecision]):
         if old_state is not None and _to_float(old_state.state) == value:
             return  # attribute-only update — a flat sample would end a tapping
         draw = self._shower_tracker.note_temp(
-            new_state.last_updated, value, self.default_hw_temp
+            new_state.last_updated, value, self.default_hw_temp, self._heating_state()
         )
         if draw is None:
             return

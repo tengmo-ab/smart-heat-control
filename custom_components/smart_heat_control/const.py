@@ -373,6 +373,27 @@ HW_DRAW_SHOWER_DROP_C = 15.0
 # a whole shower.
 HW_DRAW_ACTIVE_C_PER_MIN = -0.15
 HW_DRAW_ACTIVE_SHOWER_MINUTES = 8.0
+# Hidden showers (0.14.0): a shower taken while the pump heats the tank does
+# not make the sensor fall much — the heating hides it — but it stops the rise.
+# 45 days Oct-Dec 2026, sensor rise in hot-water mode: compressor alone median
+# 0.19 °C/min (p5 0.06, p90 0.42), compressor + elpatron ~0.9. 9 Dec 2026
+# 19:12-19:21, a shower during Extra hot water (67 Hz + 6 kW): 0.8 -> 0.37 ->
+# 0.13 -> -0.1 °C/min. Counted only where the heat input is known to be high:
+# pump in hot-water mode for HW_HIDDEN_MIN_RUN_MINUTES (not the compressor's
+# ramp-up), compressor at HW_HIDDEN_MIN_LOAD_PCT or more, the tank at least
+# HW_HIDDEN_BELOW_SETPOINT_C under its setpoint (not the pump easing off at
+# the end), and the normal tapping detector quiet (a fall it sees is its own).
+# Then a rise of at most HW_HIDDEN_ELPATRON_MAX_RATE with the elpatron on, or a
+# fall of HW_HIDDEN_COMPRESSOR_MAX_RATE with the compressor alone, is a draw:
+# HW_HIDDEN_HALF_MINUTES of it half a shower, HW_HIDDEN_WHOLE_MINUTES a whole.
+HW_HIDDEN_MIN_RUN_MINUTES = 5.0
+HW_HIDDEN_MIN_LOAD_PCT = 45.0
+HW_HIDDEN_BELOW_SETPOINT_C = 3.0
+HW_HIDDEN_ELPATRON_W = 3000.0
+HW_HIDDEN_ELPATRON_MAX_RATE = 0.25
+HW_HIDDEN_COMPRESSOR_MAX_RATE = -0.05
+HW_HIDDEN_HALF_MINUTES = 5.0
+HW_HIDDEN_WHOLE_MINUTES = 9.0
 # A tapping that starts with the sensor already lukewarm (a tank that has
 # cooled since the night's fill, or sits at reserve level) can not fall 15 °C.
 # Ending this cold after a clear drop means the cold front passed the sensor
