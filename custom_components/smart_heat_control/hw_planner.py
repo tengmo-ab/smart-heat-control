@@ -95,6 +95,8 @@ from .const import (
     HW_COVER_SHORT_SHOWERS,
     HW_DAY_START_HOUR,
     HW_DEPLETED_BELOW_DEFAULT_C,
+    HW_DRAW_ACTIVE_C_PER_MIN,
+    HW_DRAW_ACTIVE_SHOWER_MINUTES,
     HW_DRAW_CLOSE_AFTER_MINUTES,
     HW_DRAW_COLD_END_C,
     HW_DRAW_COLD_MIN_DROP_C,
@@ -210,6 +212,9 @@ class Draw:
     end: datetime
     from_c: float
     to_c: float
+    # Minutes the sensor fell at shower pace (HW_DRAW_ACTIVE_C_PER_MIN or
+    # faster). None for tappings stored before 0.13.2.
+    active_minutes: float | None = None
 
     @property
     def drop(self) -> float:
@@ -223,20 +228,32 @@ class Draw:
             drop >= HW_DRAW_COLD_MIN_DROP_C and self.to_c <= HW_DRAW_COLD_END_C
         ):
             return 1.0
+        if (
+            self.active_minutes is not None
+            and self.active_minutes >= HW_DRAW_ACTIVE_SHOWER_MINUTES
+            and drop >= HW_DRAW_MIN_DROP_C
+        ):
+            # Long at shower pace: a shower that did not reach the sensor.
+            return 1.0
         if drop >= HW_DRAW_SHORT_DROP_C:
             return 0.5
         return 0.0
 
     def as_list(self) -> list[Any]:
-        return [self.start.isoformat(), self.end.isoformat(), self.from_c, self.to_c]
+        return [
+            self.start.isoformat(), self.end.isoformat(), self.from_c, self.to_c,
+            self.active_minutes,
+        ]
 
     @classmethod
     def from_list(cls, raw: list[Any]) -> Draw:
+        active = raw[4] if len(raw) > 4 else None
         return cls(
             datetime.fromisoformat(raw[0]),
             datetime.fromisoformat(raw[1]),
             float(raw[2]),
             float(raw[3]),
+            float(active) if active is not None else None,
         )
 
 
@@ -269,6 +286,8 @@ class ShowerTracker:
         self.dirty: bool = False
         self._prev: tuple[datetime, float] | None = None
         self._open: tuple[datetime, float] | None = None
+        # Minutes at shower pace in the open tapping.
+        self._active: float = 0.0
         self._ready_hour: tuple[Any, int] | None = None
         self._shower_hours: tuple[Any, tuple[int, ...] | None] | None = None
 
@@ -293,8 +312,11 @@ class ShowerTracker:
             if self._open is not None:
                 if not (comparable and rate <= HW_DRAW_CONTINUE_C_PER_MIN):
                     closed = self._close()
+                elif rate <= HW_DRAW_ACTIVE_C_PER_MIN:
+                    self._active += minutes
             elif comparable and rate <= HW_DRAW_START_C_PER_MIN:
                 self._open = prev
+                self._active = minutes
             elif not comparable:
                 self._account_unobserved(prev, when, temp)
         self._prev = (when, temp)
@@ -315,8 +337,11 @@ class ShowerTracker:
 
     def _close(self) -> Draw | None:
         assert self._open is not None and self._prev is not None
-        draw = Draw(self._open[0], self._prev[0], self._open[1], self._prev[1])
+        draw = Draw(
+            self._open[0], self._prev[0], self._open[1], self._prev[1], self._active
+        )
         self._open = None
+        self._active = 0.0
         if draw.drop < HW_DRAW_MIN_DROP_C:
             return None
         self.events.append(draw)
@@ -435,7 +460,9 @@ class ShowerTracker:
         """Shower equivalents of the tapping in progress, as far as it has come."""
         if self._open is None or self._prev is None:
             return 0.0
-        return Draw(self._open[0], self._prev[0], self._open[1], self._prev[1]).showers
+        return Draw(
+            self._open[0], self._prev[0], self._open[1], self._prev[1], self._active
+        ).showers
 
     def showers_since(self, start: datetime) -> float:
         return sum(e.showers for e in self.events if e.start >= start) + sum(

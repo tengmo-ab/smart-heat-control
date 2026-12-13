@@ -364,6 +364,15 @@ HW_DRAW_CLOSE_AFTER_MINUTES = 10
 HW_DRAW_MIN_DROP_C = 3.0
 HW_DRAW_SHORT_DROP_C = 6.0
 HW_DRAW_SHOWER_DROP_C = 15.0
+# A shower from a full tank does not always reach the sensor: a 15-min shower
+# from 50.7 °C on 13 Dec 2026 took it only to 45.3 (0.2-0.6 °C/min the whole
+# time), while a 3-min tapping fell as far at 1 °C/min and then drifted
+# 0.1 °C/min while the tank mixed. What tells them apart is how long the
+# sensor falls at shower pace (0.13.2): at least HW_DRAW_ACTIVE_SHOWER_MINUTES
+# below HW_DRAW_ACTIVE_C_PER_MIN, with at least HW_DRAW_MIN_DROP_C in total, is
+# a whole shower.
+HW_DRAW_ACTIVE_C_PER_MIN = -0.15
+HW_DRAW_ACTIVE_SHOWER_MINUTES = 8.0
 # A tapping that starts with the sensor already lukewarm (a tank that has
 # cooled since the night's fill, or sits at reserve level) can not fall 15 °C.
 # Ending this cold after a clear drop means the cold front passed the sensor
