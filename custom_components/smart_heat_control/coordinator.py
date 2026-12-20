@@ -56,6 +56,7 @@ from .const import (
     DEFAULT_HW_SHOWERS_PER_TANK,
     DEFAULT_PRICE_ADDER,
     DEFAULT_PRICE_PEAK_MIN_SPREAD,
+    DEFAULT_VACATION_SETBACK_C,
     DEFAULT_HW_TEMP,
     DEFAULT_INDOOR_TEMP,
     DEFAULT_LEGIONELLA_DURATION_HOURS,
@@ -326,6 +327,7 @@ class SmartHeatControlCoordinator(DataUpdateCoordinator[FullDecision]):
         self.hw_showers_per_tank: float = float(DEFAULT_HW_SHOWERS_PER_TANK)
         self.price_adder: float = float(DEFAULT_PRICE_ADDER)
         self.price_peak_min_spread: float = float(DEFAULT_PRICE_PEAK_MIN_SPREAD)
+        self.vacation_setback: float = float(DEFAULT_VACATION_SETBACK_C)
         self.price_peak_load_share: float | None = None
 
         self.default_indoor_temp: float = float(
@@ -854,6 +856,7 @@ class SmartHeatControlCoordinator(DataUpdateCoordinator[FullDecision]):
             legionella_max_days=self.legionella_max_days,
             legionella_duration_hours=self.legionella_duration_hours,
             vacation_end=self.vacation_end,
+            vacation_setback=self.vacation_setback,
             last_legionella_run=self.last_legionella_run,
             legionella_boost_end=self._legionella_boost_end,
             hw_reduction_active=self._hw_reduction_active,

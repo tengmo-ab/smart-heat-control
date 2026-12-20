@@ -615,6 +615,20 @@ HW_PRIORITY_CURVE_STEP = 1.0
 HW_PRIORITY_MAX_MINUTES = 120
 # Away: no showers are planned until this long before the vacation ends.
 HW_VACATION_PREPARE_HOURS = 8
+#
+# --- Vacation (0.15.0) ----------------------------------------------------
+# The heating is lowered by the Vacation Setback (°C, curve half as much) and
+# raised again gradually towards the end of the vacation — the arrival — at
+# VACATION_RESTORE_HOURS_PER_C: the offset is min(setback, hours left / that).
+# 20 Dec 2026 (RX95, slab floor heating, +3 °C): the house cooled only ~0.04
+# °C/h, and 8 h with the compressor at maximum did not raise the indoor
+# temperature measurably — the slab takes the heat first. A sharp switch back
+# at the end (the old -2, -1 the last 5 h, then default) leaves a cool house
+# for many hours after the arrival; a slow ramp ends warm.
+CONF_VACATION_SETBACK = "vacation_setback"
+DEFAULT_VACATION_SETBACK_C = 2.0
+VACATION_RESTORE_HOURS_PER_C = 12.0
+VACATION_CURVE_PER_C = 0.5
 
 # Day-half boundary (v1: current_hour < 12 ⇒ AM).
 AM_BOUNDARY_HOUR = 12

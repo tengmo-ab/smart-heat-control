@@ -21,6 +21,7 @@ from .const import (
     CONF_HW_SHOWERS_PER_TANK,
     CONF_PRICE_ADDER,
     CONF_PRICE_PEAK_MIN_SPREAD,
+    CONF_VACATION_SETBACK,
     CONF_LEGIONELLA_DURATION_HOURS,
     CONF_LEGIONELLA_MAX_DAYS,
     CONF_LEGIONELLA_MIN_DAYS,
@@ -31,6 +32,7 @@ from .const import (
     DEFAULT_HW_SHOWERS_PER_TANK,
     DEFAULT_PRICE_ADDER,
     DEFAULT_PRICE_PEAK_MIN_SPREAD,
+    DEFAULT_VACATION_SETBACK_C,
     DEFAULT_HW_TEMP,
     DEFAULT_INDOOR_TEMP,
     DEFAULT_LEGIONELLA_DURATION_HOURS,
@@ -128,6 +130,13 @@ _NUMBERS: tuple[NumberDef, ...] = (
         "price_peak_min_spread", CONF_PRICE_PEAK_MIN_SPREAD,
         "Price Peak Min Spread", DEFAULT_PRICE_PEAK_MIN_SPREAD,
         10.0, 300.0, 5.0, "öre/kWh", "mdi:chart-gantt",
+    ),
+    # How far the heating is lowered during a vacation; it ramps back towards
+    # the end (the arrival), 12 h per °C (const.VACATION_RESTORE_HOURS_PER_C).
+    NumberDef(
+        "vacation_setback", CONF_VACATION_SETBACK,
+        "Vacation Setback", DEFAULT_VACATION_SETBACK_C,
+        0.0, 5.0, 0.5, "°C", "mdi:palm-tree",
     ),
 )
 

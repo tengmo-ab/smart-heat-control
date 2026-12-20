@@ -51,6 +51,8 @@ from .const import (
     SUMMER_REGIME_TODAY_WEIGHT,
     SUMMER_TODAY_HIGH_C,
     SUMMER_TOMORROW_HIGH_C,
+    VACATION_CURVE_PER_C,
+    VACATION_RESTORE_HOURS_PER_C,
     VERY_CHEAP_VS_RECENT_RATIO,
     WAIT_FOR_SUN_PV_KWH_THRESHOLD,
     WEATHER_OVERRIDE_FUTURE_HIGH_C,
@@ -302,13 +304,18 @@ def compute(inputs: Inputs, health: Health, tz_name: str) -> Computed:
     d_curve = float(inputs.default_heat_curve)
     d_hw = float(inputs.default_hw_temp)
 
+    # 0.15.0: the setback ramps back towards the arrival (vacation_end) —
+    # see VACATION_RESTORE_HOURS_PER_C. v1: -2 / curve -1, the last 5 h -1 /
+    # -0.5, then default at once.
+    vacation_offset = (
+        vacation_offset_c(inputs.vacation_setback, hours_to_vacation_end)
+        if is_vacation_active else 0.0
+    )
     if is_vacation_active:
-        if hours_to_vacation_end < 5:
-            default_indoor_helper = max(d_indoor - 1.0, MIN_CLIMATE_TEMP)
-            default_curve_helper_base = round(max(d_curve - 0.5, MIN_HEAT_CURVE), 1)
-        else:
-            default_indoor_helper = max(d_indoor - 2.0, MIN_CLIMATE_TEMP)
-            default_curve_helper_base = round(max(d_curve - 1.0, MIN_HEAT_CURVE), 1)
+        default_indoor_helper = round(max(d_indoor - vacation_offset, MIN_CLIMATE_TEMP), 1)
+        default_curve_helper_base = round(
+            max(d_curve - VACATION_CURVE_PER_C * vacation_offset, MIN_HEAT_CURVE), 1
+        )
         default_hw_helper = 40.0
     else:
         default_indoor_helper = d_indoor
@@ -320,7 +327,9 @@ def compute(inputs: Inputs, health: Health, tz_name: str) -> Computed:
     # Computed early so default_heat_curve_helper can use it.
     # v1 equivalent: is_cheap_price_conditions_met
     # ------------------------------------------------------------------
-    cheap_price_cond = _compute_cheap_price_conditions_met(
+    cheap_price_cond = vacation_allows_cheap_boost(
+        is_vacation_active, inputs.vacation_setback, hours_to_vacation_end
+    ) and _compute_cheap_price_conditions_met(
         is_cheap_boost_enabled=inputs.cheap_price_enabled,
         current_hour_is_cheap=current_hour_is_cheap,
         not_using_addition=not_using_addition,
@@ -1067,3 +1076,26 @@ def assess_health(inputs: Inputs) -> Health:
         has_aux_power=inputs.aux_power_w is not None,
         has_pump_activity=inputs.pump_activity is not None,
     )
+
+
+def vacation_offset_c(setback: float, hours_left: float) -> float:
+    """How far below default the heating is during a vacation (0.15.0).
+
+    The full ``setback`` until VACATION_RESTORE_HOURS_PER_C × setback hours
+    before the end, then back to 0 in a straight line at the end. A short trip
+    therefore never gets the full setback.
+    """
+    setback = max(0.0, setback)
+    return round(min(setback, max(0.0, hours_left) / VACATION_RESTORE_HOURS_PER_C), 2)
+
+
+def vacation_allows_cheap_boost(active: bool, setback: float, hours_left: float) -> bool:
+    """Cheap Price Intensify while away only on the way back (0.15.0).
+
+    Heating extra on a cheap night while nobody is home only raises what the
+    house loses; within the restore ramp it is the cheap part of winning the
+    setback back.
+    """
+    if not active:
+        return True
+    return hours_left <= max(0.0, setback) * VACATION_RESTORE_HOURS_PER_C

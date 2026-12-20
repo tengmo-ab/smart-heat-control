@@ -171,6 +171,8 @@ class Inputs:
 
     # --- Vacation / legionella state (integration-owned datetimes) ------
     vacation_end: datetime | None = None
+    # Vacation Setback number (°C, 0.15.0).
+    vacation_setback: float = 2.0
     last_legionella_run: datetime | None = None
     legionella_boost_end: datetime | None = None
 

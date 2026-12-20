@@ -115,6 +115,8 @@ Logiken kommer från en YAML-automation som körts dagligen i 2 år på en Comfo
     - **Sensor `Price Peak Plan`:** läget just nu (`active`, `no_block`, `compressor_at_max`, `electric_heater`, `indoor_low`, `on_battery`, `cheap_winter_day`, …) och attributen `current_block`, `next_block`, `blocks_today`, `blocks_tomorrow` (start, slut, snittpris, pris efteråt, skillnad), `gate_open`, `compressor_max_share`.
     - **Väntat utfall** på samma 6 veckor: 3 h sänkning per dygn i snitt där priset faller efteråt, kalla dagar orörda, cirka 70 kr i stället för ~0 — blygsamt, men utan komfortförlust.
 
+14. **Semester: sänkt värme som går tillbaka i takt med hemkomsten (0.15.0, v2-avvikelse godkänd 2026-12-20).** `datetime.<enhet>_vacation_end` ska vara *hemkomsten*. Värmen sänks **Vacation Setback** (number, default 2°C; kurvan hälften så mycket) och går tillbaka i en rak linje mot hemkomsten, 12 h per grad: sänkningen är min(setback, timmar kvar / 12). En kort resa får därför aldrig hela sänkningen. **Bakgrund (RX95, golvvärme i platta, +3°C, 18–20 dec 2026):** huset svalnade bara ~0,04°C/h, och 8 h med kompressorn på max höjde inte innetemperaturen mätbart — plattan tar värmen först. v1 (−2, de sista 5 h −1, sedan default direkt) gav därför ett svalt hus långt efter hemkomsten och nästan ingen besparing (~1,5 kWh på en helg). **Cheap Price Intensify** körs inte medan ni är borta, bara under återgången — att värma extra en billig natt i ett tomt hus höjer bara förlusterna. Varmvattnet: inga duschar planeras förrän 8 h före hemkomsten (som förut).
+
 ## Arkitektur
 
 ```
@@ -196,6 +198,7 @@ Integrationen rapporterar nedgraderingen via `select.smart_heat_control_optimiza
 - [x] 55°C före dagens första dusch när mitten av dagen är billig (0.12.0)
 - [x] 60°C när det lönar sig på elpatronen, gångtid med pumpens pauser, fysikalisk kapacitet över default (0.13.0)
 - [x] Duschar känns igen på längd (0.13.2) och medan pumpen värmer tanken (0.14.0)
+- [x] Semester: sänkning som går tillbaka mot hemkomsten, ingen billigvärme borta (0.15.0)
 - [ ] Testsvit (`tests/test_controller.py` med scenario per gren)
 - [ ] Diagnostik (redacted dump för felsökning)
 - [ ] Stats-migrationsguide för existerande v1-användare (comfortzone_settings_controller)
