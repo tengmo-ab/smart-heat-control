@@ -950,6 +950,7 @@ class SmartHeatControlCoordinator(DataUpdateCoordinator[FullDecision]):
             price_adder=self.price_adder,
             hot_temp=HW_HOT_MAX_TEMP_C,
             heating_share=inputs.heating_duration_last_hour,
+            outdoor_temp=inputs.outdoor_temp,
         )
         self._hw_plan = plan
         if tracker.dirty:

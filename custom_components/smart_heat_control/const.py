@@ -522,6 +522,12 @@ HW_EXTENDED_TEMP_C = 55.0
 HW_HOT_MAX_TEMP_C = 60.0
 HW_TOPUP_COP = 2.5
 HW_HOT_EXTRA_LOSS = 0.1
+# "A cold day" for that rule also needs it to be cold enough for the pump to
+# heat the house on the elpatron at all (the RX95's "heater element allowed"
+# setting, -1.5 °C here). 20 Dec 2026, +3 °C: the compressor ran at maximum
+# for hours only to win back a vacation setback, the rule took it for a cold
+# day and filled the tank to 60 °C with 2.4 kWh of elpatron (0.14.1).
+HW_HOT_COLD_OUTDOOR_C = -1.5
 HW_EXTENDED_PRICE_SHARE = 0.8
 HW_EXTENDED_MIN_DIFF_ORE = 40.0
 # Setpoint between productions. The pump's own minimum: it tops up as rarely

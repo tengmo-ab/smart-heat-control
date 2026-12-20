@@ -127,6 +127,7 @@ from .const import (
     HW_HIDDEN_MIN_RUN_MINUTES,
     HW_HIDDEN_WHOLE_MINUTES,
     HW_HEAT_RATE_C_PER_MIN,
+    HW_HOT_COLD_OUTDOOR_C,
     HW_HOT_EXTRA_LOSS,
     HW_LOW_TANK_SHOWERS,
     HW_MAX_AUX_ABORTS,
@@ -1079,6 +1080,7 @@ class HwPlanner:
         price_adder: float = 0.0,
         hot_temp: float | None = None,
         heating_share: float | None = None,
+        outdoor_temp: float | None = None,
     ) -> HwPlan:
         """Advance one cycle.
 
@@ -1231,6 +1233,13 @@ class HwPlanner:
         strain_persistent = self._strained_since is not None and (
             now - self._strained_since >= timedelta(hours=HW_STRAIN_PERSISTENT_HOURS)
         )
+        # Heat taken now comes back from the elpatron later only when it is
+        # cold enough for the pump to heat the house on it (60 °C rule).
+        cold_day = (
+            strain_persistent
+            and outdoor_temp is not None
+            and outdoor_temp <= HW_HOT_COLD_OUTDOOR_C
+        )
 
         window: dict[str, Any] = {"fill_needed": fill_needed}
         fill_past_latest = False
@@ -1246,7 +1255,7 @@ class HwPlanner:
                 local=local, ready_by=ready_by, tank_temp=tank_temp,
                 default_hw_temp=default_hw_temp, extended_temp=extended_temp,
                 hot_temp=hot_temp, price_adder=price_adder,
-                strained=strained, strain_persistent=strain_persistent, timeshare=timeshare,
+                strained=strained, strain_persistent=cold_day, timeshare=timeshare,
                 shower_hours=shower_hours, prices_today=prices_today,
                 prices_tomorrow=prices_tomorrow,
             )
@@ -1290,7 +1299,7 @@ class HwPlanner:
                 local=local, heat_by=pre_by, tank_temp=tank_temp,
                 default_hw_temp=default_hw_temp, extended_temp=extended_temp,
                 hot_temp=hot_temp, price_adder=price_adder, strained=strained,
-                strain_persistent=strain_persistent, timeshare=timeshare,
+                strain_persistent=cold_day, timeshare=timeshare,
                 shower_hours=shower_hours, prices_today=prices_today,
                 prices_tomorrow=prices_tomorrow,
             )
