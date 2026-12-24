@@ -94,6 +94,7 @@ from .controller import (
 )
 from .hw_aux_guard import GuardCaps, HwAuxGuard
 from .hw_planner import Draw, HeatingState, HwPlan, HwPlanner, ShowerTracker
+from .hw_pre_lowering import LOWERING as PRE_LOWERING, HwPreLowering
 from .models import ForecastDay, FullDecision, Inputs, Mode, PumpActivity
 
 _LOGGER = logging.getLogger(__name__)
@@ -323,6 +324,8 @@ class SmartHeatControlCoordinator(DataUpdateCoordinator[FullDecision]):
             DEFAULT_HW_AUX_GUARD_OUTDOOR_THRESHOLD_C
         )
         self.hw_planner_enabled: bool = False
+        self.hw_pre_lowering_enabled: bool = False
+        self.hw_pre_lowering_alternate: bool = False
         self.hw_showers_per_day: float = float(DEFAULT_HW_SHOWERS_PER_DAY)
         self.hw_showers_per_tank: float = float(DEFAULT_HW_SHOWERS_PER_TANK)
         self.price_adder: float = float(DEFAULT_PRICE_ADDER)
@@ -394,6 +397,8 @@ class SmartHeatControlCoordinator(DataUpdateCoordinator[FullDecision]):
         self._hw_plan: HwPlan | None = None
         # True while space heating is lowered for a planned production.
         self.hw_priority_on: bool = False
+        # Lowering already before it (trial, hw_pre_lowering.py).
+        self.hw_pre_lowering = HwPreLowering()
         self._hw_store: Store[dict[str, Any]] = Store(
             hass, _HW_STORE_VERSION, f"{DOMAIN}.{entry.entry_id}.hot_water"
         )
@@ -534,7 +539,17 @@ class SmartHeatControlCoordinator(DataUpdateCoordinator[FullDecision]):
             # (same post-hysteresis placement as the guard above).
             phase = "hw_priority"
             self.hw_priority_on = hw_priority_active(hw_plan, inputs, inputs.now)
-            if self.hw_priority_on:
+            pre_lowering = self.hw_pre_lowering.update(
+                now=inputs.now,
+                tz=tz,
+                plan=hw_plan,
+                indoor_temp=inputs.indoor_temp,
+                default_indoor_temp=inputs.default_indoor_temp,
+                max_load_share=inputs.compressor_max_load_share,
+                enabled=self.hw_pre_lowering_enabled,
+                alternate_days=self.hw_pre_lowering_alternate,
+            )
+            if self.hw_priority_on or pre_lowering == PRE_LOWERING:
                 decision = apply_hw_priority(decision, inputs)
 
             _LOGGER.debug(

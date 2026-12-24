@@ -613,6 +613,15 @@ HW_BOOST_MAX_MINUTES = 120
 HW_PRIORITY_BELOW_INDOOR_C = 0.5
 HW_PRIORITY_CURVE_STEP = 1.0
 HW_PRIORITY_MAX_MINUTES = 120
+# Pre-lowering (0.16.0, trial, hw_pre_lowering.py): the same step-back already
+# this long before a planned production, if the compressor was at maximum at
+# least MIN_LOAD_SHARE of the last PRICE_PEAK_LOAD_WINDOW_HOURS (without that
+# there is no deficit to work off). At most MAX_MINUTES when the production is
+# put off, then not again for COOLDOWN_MINUTES.
+HW_PRE_LOWERING_LEAD_MINUTES = 45
+HW_PRE_LOWERING_MAX_MINUTES = 75
+HW_PRE_LOWERING_COOLDOWN_MINUTES = 120
+HW_PRE_LOWERING_MIN_LOAD_SHARE = 0.5
 # Away: no showers are planned until this long before the vacation ends.
 HW_VACATION_PREPARE_HOURS = 8
 #

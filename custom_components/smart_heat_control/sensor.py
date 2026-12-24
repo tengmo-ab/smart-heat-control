@@ -74,6 +74,11 @@ _SENSORS: tuple[SensorDef, ...] = (
     ),
     # Price Peak blocks (0.10.0): state = why the gate is open/closed now.
     SensorDef("price_peak_plan", "Price Peak Plan", None, "mdi:chart-gantt"),
+    # Trial (0.16.0): off / lowering / control, see hw_pre_lowering.py.
+    SensorDef(
+        "hw_pre_lowering_state", "Hot Water Pre-Lowering State", None,
+        "mdi:radiator-disabled",
+    ),
 )
 
 
@@ -141,6 +146,8 @@ class SmartHeatControlSensor(
             return decision.climate.target_temp
         if key == "target_heat_curve":
             return decision.climate.target_curve
+        if key == "hw_pre_lowering_state":
+            return self.coordinator.hw_pre_lowering.state
         if key == "price_peak_plan":
             computed = getattr(self.coordinator, "_last_computed", None)
             return computed.price_peak_reason if computed is not None else None
@@ -152,6 +159,9 @@ class SmartHeatControlSensor(
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
+        if self._defn.key == "hw_pre_lowering_state":
+            since = self.coordinator.hw_pre_lowering.since
+            return {"since": since.isoformat() if since is not None else None}
         if self._defn.key != "price_peak_plan":
             return None
         computed = getattr(self.coordinator, "_last_computed", None)

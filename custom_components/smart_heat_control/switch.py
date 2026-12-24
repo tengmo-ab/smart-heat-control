@@ -48,6 +48,16 @@ _SWITCHES: tuple[SwitchDef, ...] = (
     # shower planner (hw_planner.py) — an explicit opt-in, and switching it
     # off hands the setpoint straight back to the v1 cascade.
     SwitchDef("hw_planner_enabled", "Hot Water Planner", False, "mdi:shower-head"),
+    # Trial (0.16.0): lower the heating before a planned production, and
+    # optionally only every other day to compare (hw_pre_lowering.py).
+    SwitchDef(
+        "hw_pre_lowering_enabled", "Hot Water Pre-Lowering", False,
+        "mdi:radiator-disabled",
+    ),
+    SwitchDef(
+        "hw_pre_lowering_alternate", "Pre-Lowering Every Other Day", False,
+        "mdi:calendar-refresh",
+    ),
 )
 
 
