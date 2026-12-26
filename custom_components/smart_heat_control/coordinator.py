@@ -538,7 +538,9 @@ class SmartHeatControlCoordinator(DataUpdateCoordinator[FullDecision]):
             # Space heating steps back while the planner makes shower water
             # (same post-hysteresis placement as the guard above).
             phase = "hw_priority"
-            self.hw_priority_on = hw_priority_active(hw_plan, inputs, inputs.now)
+            self.hw_priority_on = hw_priority_active(
+                hw_plan, inputs, inputs.now, computed_data.is_legionella_boost_active
+            )
             pre_lowering = self.hw_pre_lowering.update(
                 now=inputs.now,
                 tz=tz,
@@ -968,7 +970,6 @@ class SmartHeatControlCoordinator(DataUpdateCoordinator[FullDecision]):
             price_adder=self.price_adder,
             hot_temp=HW_HOT_MAX_TEMP_C,
             heating_share=inputs.heating_duration_last_hour,
-            outdoor_temp=inputs.outdoor_temp,
         )
         self._hw_plan = plan
         if tracker.dirty:

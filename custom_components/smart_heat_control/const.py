@@ -509,25 +509,19 @@ HW_PRICE_TOLERANCE_ORE = 15.0
 # worse COP (~2.0) than an evening top-up at 45-50 °C (~2.5), so on the total
 # price (spot + adder) the fill must cost at most COP ratio 0.8 of the hours
 # the water is used in — and at least MIN_DIFF öre less on spot, so the gain
-# is worth having (1 kWh of heat: 40 öre spot difference is ~0.3 kr). Above
-# ~55 °C the elpatron takes over (COP 1): not worth it, hence not 60 °C.
+# is worth having (1 kWh of heat: 40 öre spot difference is ~0.3 kr). For
+# more than 55 °C see HW_HOT_MAX_TEMP_C.
 HW_EXTENDED_TEMP_C = 55.0
-# 55 -> 60 °C is the RX95's elpatron (COP 1), so it pays only when the heat it
-# stores would otherwise cost more than 1/COP as much later (0.13.0): on the
-# total price (fill + adder) * (1 + HW_HOT_EXTRA_LOSS) <= (use + adder) /
-# COP_later, COP_later = HW_TOPUP_COP normally and 1 on a cold day (compressor
-# at maximum for hours: heat taken later comes from the elpatron anyway), and
-# at least HW_EXTENDED_MIN_DIFF_ORE cheaper in spot. The extra standby loss at
-# 60 °C mostly heats the house in winter, hence the small allowance.
+# Up to 60 °C on the compressor (0.17.0). Tested 26 Dec 2026 (+6 °C outdoors):
+# 55.9 -> 59.9 °C in 61 min of hot water, 32 Hz, 0.5 kWh, no elpatron; what
+# had brought it in before was the heating demand, not the temperature. COP by
+# the power model 3.1 at 55-60 °C against 3.6-4.0 at 40-50 °C, a ratio of
+# ~0.8, less ~10 % for the larger standby loss: the price now must be at most
+# HW_HOT_PRICE_SHARE of the shower hours' on the total price, and never while
+# the compressor is at maximum for the house. If the elpatron comes on, the
+# production ends: the tank is full.
 HW_HOT_MAX_TEMP_C = 60.0
-HW_TOPUP_COP = 2.5
-HW_HOT_EXTRA_LOSS = 0.1
-# "A cold day" for that rule also needs it to be cold enough for the pump to
-# heat the house on the elpatron at all (the RX95's "heater element allowed"
-# setting, -1.5 °C here). 20 Dec 2026, +3 °C: the compressor ran at maximum
-# for hours only to win back a vacation setback, the rule took it for a cold
-# day and filled the tank to 60 °C with 2.4 kWh of elpatron (0.14.1).
-HW_HOT_COLD_OUTDOOR_C = -1.5
+HW_HOT_PRICE_SHARE = 0.70
 HW_EXTENDED_PRICE_SHARE = 0.8
 HW_EXTENDED_MIN_DIFF_ORE = 40.0
 # Setpoint between productions. The pump's own minimum: it tops up as rarely
@@ -608,11 +602,14 @@ HW_BOOST_MAX_MINUTES = 120
 # under the current indoor temperature, heat curve down — so the pump does
 # not build up a heating deficit (degree minutes) that brings in the
 # elpatron, or cut the hot-water run short to serve the heating. Bounded by
-# the HW Aux Guard's floors, released when the house gets cold or after
-# PRIORITY_MAX_MINUTES.
+# the HW Aux Guard's floors, released when the house gets cold or
+# PRIORITY_MAX_MINUTES after the pump began making hot water. That is as long
+# as a production may run (HW_PRODUCTION_TIMEOUT_HOURS): at the former 120 min
+# the heating went up in the middle of long night fills and brought in the
+# elpatron (24 and 25 Dec 2026, 168 and 160 min in; 0.17.0).
 HW_PRIORITY_BELOW_INDOOR_C = 0.5
 HW_PRIORITY_CURVE_STEP = 1.0
-HW_PRIORITY_MAX_MINUTES = 120
+HW_PRIORITY_MAX_MINUTES = 240
 # Pre-lowering (0.16.0, trial, hw_pre_lowering.py): the same step-back already
 # this long before a planned production, if the compressor was at maximum at
 # least MIN_LOAD_SHARE of the last PRICE_PEAK_LOAD_WINDOW_HOURS (without that

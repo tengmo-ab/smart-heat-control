@@ -601,7 +601,9 @@ def apply_hw_aux_guard(
 _PRODUCING_STATES = ("producing", "topping_up", "refilling")
 
 
-def hw_priority_active(plan: HwPlan | None, inputs: Inputs, now: datetime) -> bool:
+def hw_priority_active(
+    plan: HwPlan | None, inputs: Inputs, now: datetime, legionella_active: bool = False
+) -> bool:
     """Should space heating step back for the running planned production?
 
     While the RX95 makes hot water the heating circuit gets nothing and the
@@ -610,14 +612,18 @@ def hw_priority_active(plan: HwPlan | None, inputs: Inputs, now: datetime) -> bo
     hot water, 06:08 elpatron 6 kW). Lowering the heating demand for the
     length of the production keeps that deficit small. Not when the house is
     already cold (the HW Aux Guard's comfort floor), and not for longer than
-    HW_PRIORITY_MAX_MINUTES.
+    HW_PRIORITY_MAX_MINUTES after the pump began making hot water. A
+    legionella boost (time-limited itself) counts as a production.
     """
-    if plan is None or not plan.active or plan.state not in _PRODUCING_STATES:
+    if plan is None or not plan.active:
         return False
-    if plan.producing_since is None or now - plan.producing_since > timedelta(
-        minutes=HW_PRIORITY_MAX_MINUTES
-    ):
-        return False
+    if not legionella_active:
+        if plan.state not in _PRODUCING_STATES or plan.producing_since is None:
+            return False
+        if now - (plan.hot_water_since or plan.producing_since) > timedelta(
+            minutes=HW_PRIORITY_MAX_MINUTES
+        ):
+            return False
     indoor = inputs.indoor_temp
     return indoor is not None and indoor >= (
         inputs.default_indoor_temp - HW_AUX_GUARD_INDOOR_FLOOR_DELTA_C
