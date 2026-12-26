@@ -618,9 +618,11 @@ def hw_priority_active(
     if plan is None or not plan.active:
         return False
     if not legionella_active:
-        if plan.state not in _PRODUCING_STATES or plan.producing_since is None:
+        if plan.recover_until is not None and now < plan.recover_until:
+            pass  # the elpatron just ended a production: the deficit remains
+        elif plan.state not in _PRODUCING_STATES or plan.producing_since is None:
             return False
-        if now - (plan.hot_water_since or plan.producing_since) > timedelta(
+        elif now - (plan.hot_water_since or plan.producing_since) > timedelta(
             minutes=HW_PRIORITY_MAX_MINUTES
         ):
             return False
@@ -693,6 +695,9 @@ def _should_start_legionella(
     if not inputs.legionella_boost_enabled:
         return False
     if computed.is_legionella_boost_active:
+        return False
+    if computed.is_vacation_active:
+        # Nobody showers. The fill before the arrival goes to 60 °C.
         return False
     if computed.days_since_legionella < inputs.legionella_min_days:
         return False

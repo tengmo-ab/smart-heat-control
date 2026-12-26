@@ -51,6 +51,7 @@ from .const import (
     SUMMER_REGIME_TODAY_WEIGHT,
     SUMMER_TODAY_HIGH_C,
     SUMMER_TOMORROW_HIGH_C,
+    VACATION_CHEAP_DAY_SHARE,
     VACATION_CURVE_PER_C,
     VACATION_RESTORE_HOURS_PER_C,
     VERY_CHEAP_VS_RECENT_RATIO,
@@ -307,9 +308,13 @@ def compute(inputs: Inputs, health: Health, tz_name: str) -> Computed:
     # 0.15.0: the setback ramps back towards the arrival (vacation_end) —
     # see VACATION_RESTORE_HOURS_PER_C. v1: -2 / curve -1, the last 5 h -1 /
     # -0.5, then default at once.
+    vacation_cheap_day = is_vacation_active and vacation_cheap_now(
+        inputs.price_quarters, inputs.price_quarters_tomorrow,
+        current_quarter, inputs.price_adder,
+    )
     vacation_offset = (
         vacation_offset_c(inputs.vacation_setback, hours_to_vacation_end)
-        if is_vacation_active else 0.0
+        if is_vacation_active and not vacation_cheap_day else 0.0
     )
     if is_vacation_active:
         default_indoor_helper = round(max(d_indoor - vacation_offset, MIN_CLIMATE_TEMP), 1)
@@ -327,8 +332,11 @@ def compute(inputs: Inputs, health: Health, tz_name: str) -> Computed:
     # Computed early so default_heat_curve_helper can use it.
     # v1 equivalent: is_cheap_price_conditions_met
     # ------------------------------------------------------------------
-    cheap_price_cond = vacation_allows_cheap_boost(
-        is_vacation_active, inputs.vacation_setback, hours_to_vacation_end
+    cheap_price_cond = (
+        vacation_cheap_day
+        or vacation_allows_cheap_boost(
+            is_vacation_active, inputs.vacation_setback, hours_to_vacation_end
+        )
     ) and _compute_cheap_price_conditions_met(
         is_cheap_boost_enabled=inputs.cheap_price_enabled,
         current_hour_is_cheap=current_hour_is_cheap,
@@ -1087,6 +1095,22 @@ def vacation_offset_c(setback: float, hours_left: float) -> float:
     """
     setback = max(0.0, setback)
     return round(min(setback, max(0.0, hours_left) / VACATION_RESTORE_HOURS_PER_C), 2)
+
+
+def vacation_cheap_now(
+    today: tuple[float, ...], tomorrow: tuple[float, ...], quarter: int, adder: float
+) -> bool:
+    """Is the rest of today much cheaper than tomorrow (0.18.0)?
+
+    Then the house is kept warm although nobody is home, and coasts on it
+    through the dearer day (VACATION_CHEAP_DAY_SHARE). False until tomorrow's
+    prices are known.
+    """
+    if len(today) != QUARTERS_PER_DAY or len(tomorrow) != QUARTERS_PER_DAY:
+        return False
+    rest = today[quarter:]
+    dear = sum(tomorrow) / len(tomorrow) + adder
+    return dear > 0 and sum(rest) / len(rest) + adder <= VACATION_CHEAP_DAY_SHARE * dear
 
 
 def vacation_allows_cheap_boost(active: bool, setback: float, hours_left: float) -> bool:

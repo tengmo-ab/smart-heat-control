@@ -373,6 +373,13 @@ HW_DRAW_SHOWER_DROP_C = 15.0
 # a whole shower.
 HW_DRAW_ACTIVE_C_PER_MIN = -0.15
 HW_DRAW_ACTIVE_SHOWER_MINUTES = 8.0
+# A tank well above default needs less hot water per shower, so the cold front
+# barely reaches the sensor (0.18.0): 26 Dec 2026, 12 min from 60 °C: 59.2 ->
+# 57.2. With the pump not making hot water (its start mixes the tank and drops
+# the sensor 1-2 °C), a fall of HOT_MIN_DROP from HOT_ABOVE_DEFAULT over
+# default counts as a shower. Oct-Dec 2026: 5 such falls, 4 in the evening.
+HW_DRAW_HOT_ABOVE_DEFAULT_C = 5.0
+HW_DRAW_HOT_MIN_DROP_C = 1.8
 # Hidden showers (0.14.0): a shower taken while the pump heats the tank does
 # not make the sensor fall much — the heating hides it — but it stops the rise.
 # 45 days Oct-Dec 2026, sensor rise in hot-water mode: compressor alone median
@@ -531,11 +538,19 @@ HW_RESERVE_TEMP_C = 30.0
 HW_PV_BOOST_C = 5.0
 #
 # --- Production planning ----------------------------------------------------
-# Reheat speed at the sensor: median 0.18 °C/min (range 0.09-0.7).
+# Reheat speed at the sensor: median 0.18 °C/min (range 0.09-0.7), used when
+# the outdoor temperature is unknown.
 HW_HEAT_RATE_C_PER_MIN = 0.18
+# It follows the weather, not the tank temperature: the RX95 runs hot water at
+# about the speed it heats the house with (32 Hz at +8 °C, 67 Hz at -2 °C).
+# Compressor alone, 1 Oct - 26 Dec 2026, ~1500 five-minute samples; (outdoor °C,
+# °C/min), straight lines between, flat outside (nothing measured below -3).
+HW_HEAT_RATE_BY_OUTDOOR = ((-2.0, 0.28), (3.0, 0.21), (7.5, 0.155), (12.0, 0.13))
 HW_PRODUCTION_MARGIN_MINUTES = 15
 HW_PRODUCTION_MIN_MINUTES = 30
-HW_PRODUCTION_MAX_MINUTES = 180
+# 30 -> 60 °C with the pump's heating pauses on a mild day is over 5 h (26 Dec
+# 2026: 31 -> 57.5 °C in 4 h 24 min, 150 min of it hot water).
+HW_PRODUCTION_MAX_MINUTES = 360
 # A production is complete with the sensor this close to the target (the pump
 # may also stop on its own further down, see HW_EARLY_STOP_GRACE_MINUTES).
 HW_COMPLETE_BELOW_TARGET_C = 0.5
@@ -598,6 +613,30 @@ HW_MAX_AUX_ABORTS = 2
 HW_AUX_PAUSE_MINUTES = 15
 # Boost One Shower (button): heat for one more shower now, compressor first.
 HW_BOOST_MAX_MINUTES = 120
+# A production estimated to take long may run this much past its estimate
+# (0.18.0); never shorter than the two limits above, never longer than
+# HW_RUN_LIMIT_MAX_MINUTES.
+HW_RUN_LIMIT_FACTOR = 1.25
+HW_RUN_LIMIT_MAX_MINUTES = 450
+#
+# --- Elpatron or compressor (0.18.0) -----------------------------------------
+# The RX95 calls the elpatron on the heating deficit, which grows with the
+# time spent on hot water. So what counts is how much is left to heat (to the
+# default temperature; anything above it always ends when the elpatron comes)
+# and whether the compressor can carry the house at all.
+# - At most SMALL_LIFT left: about half an hour of compressor in the cold. Not
+#   worth 6 kW in any weather: pause (HW_AUX_PAUSE_MINUTES), then go on.
+# - More than that and colder than COLD_OUTDOOR: the house alone takes the
+#   whole compressor (~125 W/°C against 3.5 kW: about -6 °C), pausing gains
+#   nothing. The elpatron is accepted.
+# - In between: pause or stop and retry as before, at most MAX_AUX_PAUSES
+#   pauses, so an empty tank before a shower always gets hot.
+HW_AUX_SMALL_LIFT_C = 10.0
+HW_AUX_COLD_OUTDOOR_C = -5.0
+HW_MAX_AUX_PAUSES = 3
+# After a production the elpatron ended, the heating stays lowered this long:
+# the deficit that called it is still there.
+HW_AUX_RECOVER_MINUTES = 45
 # While a production runs the space-heating demand is lowered — indoor target
 # under the current indoor temperature, heat curve down — so the pump does
 # not build up a heating deficit (degree minutes) that brings in the
@@ -620,7 +659,15 @@ HW_PRE_LOWERING_MAX_MINUTES = 75
 HW_PRE_LOWERING_COOLDOWN_MINUTES = 120
 HW_PRE_LOWERING_MIN_LOAD_SHARE = 0.5
 # Away: no showers are planned until this long before the vacation ends.
-HW_VACATION_PREPARE_HOURS = 8
+# (0.18.0: was 8 h, which missed the cheap night before an afternoon arrival.
+# Heating the tank earlier and holding it does not pay: it loses 0.3-0.4 °C/h,
+# in five days all of it.)
+HW_VACATION_PREPARE_HOURS = 16
+# The tank should be ready this long before the arrival.
+HW_VACATION_READY_MARGIN_HOURS = 1
+# Not heated for this long: lukewarm water has been standing, so the first
+# fill goes to HW_HOT_MAX_TEMP_C whatever the price (legionella).
+HW_STAGNANT_HOURS = 48
 #
 # --- Vacation (0.15.0) ----------------------------------------------------
 # The heating is lowered by the Vacation Setback (°C, curve half as much) and
@@ -631,9 +678,15 @@ HW_VACATION_PREPARE_HOURS = 8
 # temperature measurably — the slab takes the heat first. A sharp switch back
 # at the end (the old -2, -1 the last 5 h, then default) leaves a cool house
 # for many hours after the arrival; a slow ramp ends warm.
+# 0.18.0: 1 °C by default and 24 h per °C (were 2 and 12). After that weekend
+# the house took ~28 h near maximum speed to gain 1.7 °C, with 3 kWh elpatron
+# the last night, while 1 °C lower saves only ~1.4 kr a day.
 CONF_VACATION_SETBACK = "vacation_setback"
-DEFAULT_VACATION_SETBACK_C = 2.0
-VACATION_RESTORE_HOURS_PER_C = 12.0
+DEFAULT_VACATION_SETBACK_C = 1.0
+VACATION_RESTORE_HOURS_PER_C = 24.0
+# No setback while what is left of today costs at most this share of tomorrow
+# on the total price: the slab stores the cheap heat (~80 h time constant).
+VACATION_CHEAP_DAY_SHARE = 0.75
 VACATION_CURVE_PER_C = 0.5
 
 # Day-half boundary (v1: current_hour < 12 ⇒ AM).

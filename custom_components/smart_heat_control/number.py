@@ -132,7 +132,7 @@ _NUMBERS: tuple[NumberDef, ...] = (
         10.0, 300.0, 5.0, "öre/kWh", "mdi:chart-gantt",
     ),
     # How far the heating is lowered during a vacation; it ramps back towards
-    # the end (the arrival), 12 h per °C (const.VACATION_RESTORE_HOURS_PER_C).
+    # the end (the arrival), 24 h per °C (const.VACATION_RESTORE_HOURS_PER_C).
     NumberDef(
         "vacation_setback", CONF_VACATION_SETBACK,
         "Vacation Setback", DEFAULT_VACATION_SETBACK_C,

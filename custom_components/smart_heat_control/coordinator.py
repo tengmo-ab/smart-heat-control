@@ -641,6 +641,8 @@ class SmartHeatControlCoordinator(DataUpdateCoordinator[FullDecision]):
             "survive_solar": inputs.survive_solar_enabled,
             "hw_extra": bool(inputs.hot_water_extra_on),
             "hw_planner": self.hw_planner_enabled,
+            # Coming home: a held decision would keep the vacation's setback.
+            "vacation": inputs.vacation_end is not None and inputs.now < inputs.vacation_end,
         }
         changed = (
             self._prev_user_switches is not None
@@ -970,6 +972,7 @@ class SmartHeatControlCoordinator(DataUpdateCoordinator[FullDecision]):
             price_adder=self.price_adder,
             hot_temp=HW_HOT_MAX_TEMP_C,
             heating_share=inputs.heating_duration_last_hour,
+            outdoor_temp=inputs.outdoor_temp,
         )
         self._hw_plan = plan
         if tracker.dirty:
