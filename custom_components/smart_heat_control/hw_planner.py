@@ -94,7 +94,8 @@ from .const import (
     HW_BOOST_MAX_MINUTES,
     HW_DRAW_HOT_ABOVE_DEFAULT_C,
     HW_DRAW_HOT_MIN_DROP_C,
-    HW_HEAT_RATE_BY_OUTDOOR,
+    HW_HEAT_RATES,
+    HW_HIGH_GEAR_SHARE,
     HW_MAX_AUX_PAUSES,
     HW_RUN_LIMIT_FACTOR,
     HW_RUN_LIMIT_MAX_MINUTES,
@@ -852,24 +853,40 @@ class HwPlan:
     producing_kind: str | None = None
 
 
-def heat_rate(outdoor_temp: float | None) -> float:
-    """How fast the compressor alone heats the tank (°C/min) in this weather."""
+def high_gear_share(outdoor_temp: float | None) -> float | None:
+    """How likely the pump heats the tank in its high gear in this weather
+    (None: outdoor temperature unknown)."""
     if outdoor_temp is None:
-        return HW_HEAT_RATE_C_PER_MIN
-    points = HW_HEAT_RATE_BY_OUTDOOR
+        return None
+    points = HW_HIGH_GEAR_SHARE
     if outdoor_temp <= points[0][0]:
         return points[0][1]
-    for (t0, r0), (t1, r1) in zip(points, points[1:]):
+    for (t0, s0), (t1, s1) in zip(points, points[1:]):
         if outdoor_temp <= t1:
-            return r0 + (r1 - r0) * (outdoor_temp - t0) / (t1 - t0)
+            return s0 + (s1 - s0) * (outdoor_temp - t0) / (t1 - t0)
     return points[-1][1]
+
+
+def heating_minutes(tank_temp: float, target_temp: float, high: float | None) -> float:
+    """Minutes of hot water on the compressor alone, heating pauses excluded."""
+    if high is None:
+        return max(0.0, target_temp - tank_temp) / HW_HEAT_RATE_C_PER_MIN
+    minutes = 0.0
+    for top, fast, slow in HW_HEAT_RATES:
+        if tank_temp >= target_temp:
+            break
+        if tank_temp < top:
+            step = min(top, target_temp)
+            minutes += (step - tank_temp) / (high * fast + (1.0 - high) * slow)
+            tank_temp = step
+    return minutes
 
 
 def production_minutes(
     tank_temp: float,
     target_temp: float,
     timeshare: bool = False,
-    rate: float = HW_HEAT_RATE_C_PER_MIN,
+    high: float | None = None,
 ) -> int:
     """Estimated run time to heat the tank sensor to target, in whole quarters.
 
@@ -877,7 +894,7 @@ def production_minutes(
     in HW_TIMESHARE_RUN_MINUTES runs with HW_TIMESHARE_PAUSE_MINUTES of
     heating between them.
     """
-    minutes = HW_PRODUCTION_MARGIN_MINUTES + max(0.0, target_temp - tank_temp) / rate
+    minutes = HW_PRODUCTION_MARGIN_MINUTES + heating_minutes(tank_temp, target_temp, high)
     if timeshare and minutes > HW_TIMESHARE_RUN_MINUTES:
         pauses = math.ceil(minutes / HW_TIMESHARE_RUN_MINUTES) - 1
         minutes += pauses * HW_TIMESHARE_PAUSE_MINUTES
@@ -1186,7 +1203,7 @@ class HwPlanner:
         the pump's heating pauses. ``outdoor_temp``: how fast the compressor
         heats the tank, and whether it can do without the elpatron.
         """
-        rate = heat_rate(outdoor_temp)
+        high = high_gear_share(outdoor_temp)
         self._cold = outdoor_temp is not None and outdoor_temp <= HW_AUX_COLD_OUTDOOR_C
         # Above default while the compressor is at maximum: only where it can
         # carry the house too. The heating is lowered meanwhile, and the
@@ -1363,13 +1380,13 @@ class HwPlanner:
                 local=local, ready_by=ready_by, tank_temp=tank_temp,
                 default_hw_temp=default_hw_temp, extended_temp=extended_temp,
                 hot_temp=hot_temp, price_adder=price_adder,
-                strained=hold_back, timeshare=timeshare, rate=rate,
+                strained=hold_back, timeshare=timeshare, high=high,
                 shower_hours=shower_hours, prices_today=prices_today,
                 prices_tomorrow=prices_tomorrow,
             )
             if returning and stagnant and hot_temp is not None:
                 fill_target = min(hot_temp, MAX_HW_TEMP)
-            minutes = production_minutes(tank_temp, fill_target, timeshare, rate)
+            minutes = production_minutes(tank_temp, fill_target, timeshare, high)
             fill_window = cheapest_window(
                 local, ready_by, minutes, prices_today, prices_tomorrow,
                 earliest=ready_by - fill_ahead(minutes),
@@ -1409,7 +1426,7 @@ class HwPlanner:
                 local=local, heat_by=pre_by, tank_temp=tank_temp,
                 default_hw_temp=default_hw_temp, extended_temp=extended_temp,
                 hot_temp=hot_temp, price_adder=price_adder, strained=hold_back,
-                timeshare=timeshare, rate=rate,
+                timeshare=timeshare, high=high,
                 shower_hours=shower_hours, prices_today=prices_today,
                 prices_tomorrow=prices_tomorrow,
             )
@@ -1418,7 +1435,7 @@ class HwPlanner:
         if pre_window is not None:
             heat_by = pre_by
         if heat_by is not None:
-            minutes = production_minutes(tank_temp, top_target, timeshare, rate)
+            minutes = production_minutes(tank_temp, top_target, timeshare, high)
         if urgent:
             start_heat = True
             window.update(
@@ -1482,7 +1499,7 @@ class HwPlanner:
                     self._aux_pauses = 0
                 self._run_limit = _run_limit(
                     HW_BOOST_MAX_MINUTES,
-                    production_minutes(tank_temp, boost_to, timeshare, rate),
+                    production_minutes(tank_temp, boost_to, timeshare, high),
                 )
                 self.producing_target = max(self.producing_target or 0.0, boost_to)
                 self.producing_mode = HwMode.SHOWER_REFILL
@@ -1629,7 +1646,7 @@ class HwPlanner:
             self.recover_until = None
             self._run_limit = _run_limit(
                 HW_PRODUCTION_TIMEOUT_HOURS * 60,
-                production_minutes(tank_temp, produce_to, timeshare, rate),
+                production_minutes(tank_temp, produce_to, timeshare, high),
             )
             self.producing_mode = mode
             self.producing_target = produce_to
@@ -1691,7 +1708,7 @@ class HwPlanner:
         price_adder: float,
         strained: bool,
         timeshare: bool,
-        rate: float,
+        high: float | None,
         shower_hours: tuple[int, ...] | None,
         prices_today: tuple[float, ...],
         prices_tomorrow: tuple[float, ...],
@@ -1710,7 +1727,7 @@ class HwPlanner:
             return default
         extended = min(extended_temp, MAX_HW_TEMP)
         hot = min(hot_temp, MAX_HW_TEMP) if hot_temp is not None else None
-        minutes = production_minutes(tank_temp, hot or extended, timeshare, rate)
+        minutes = production_minutes(tank_temp, hot or extended, timeshare, high)
         fill = cheapest_window(
             local, ready_by, minutes, prices_today, prices_tomorrow,
             earliest=ready_by - max(
@@ -1748,7 +1765,7 @@ class HwPlanner:
         price_adder: float,
         strained: bool,
         timeshare: bool,
-        rate: float,
+        high: float | None,
         shower_hours: tuple[int, ...],
         prices_today: tuple[float, ...],
         prices_tomorrow: tuple[float, ...],
@@ -1783,7 +1800,7 @@ class HwPlanner:
             if tank_temp >= candidate - HW_FULL_BELOW_DEFAULT_C:
                 continue
             win = cheapest_window(
-                local, heat_by, production_minutes(tank_temp, candidate, timeshare, rate),
+                local, heat_by, production_minutes(tank_temp, candidate, timeshare, high),
                 prices_today, prices_tomorrow,
                 earliest=heat_by - timedelta(hours=HW_PRESHOWER_WINDOW_HOURS),
                 price_adder=price_adder,

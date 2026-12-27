@@ -541,16 +541,23 @@ HW_PV_BOOST_C = 5.0
 # Reheat speed at the sensor: median 0.18 °C/min (range 0.09-0.7), used when
 # the outdoor temperature is unknown.
 HW_HEAT_RATE_C_PER_MIN = 0.18
-# It follows the weather, not the tank temperature: the RX95 runs hot water at
-# about the speed it heats the house with (32 Hz at +8 °C, 67 Hz at -2 °C).
-# Compressor alone, 1 Oct - 26 Dec 2026, ~1500 five-minute samples; (outdoor °C,
-# °C/min), straight lines between, flat outside (nothing measured below -3).
-HW_HEAT_RATE_BY_OUTDOOR = ((-2.0, 0.28), (3.0, 0.21), (7.5, 0.155), (12.0, 0.13))
+# Otherwise (0.18.1) by gear and tank temperature. When the RX95 changes from
+# heating to hot water it always slows down first (~20 Hz for 5-7 min, even
+# from 95 Hz) and then runs at ~32 or ~67 Hz. Which one follows how hard it
+# worked before the change: below 20 Hz 6 % of the runs went to the high gear,
+# 35-50 Hz 67 %, above 75 Hz all (373 runs without elpatron, 1 Oct - 27 Dec
+# 2026). So cold weather means the high gear, hence the share by outdoor °C.
+HW_HIGH_GEAR_SHARE = ((0.0, 1.0), (3.0, 0.65), (5.0, 0.55), (7.5, 0.45), (12.0, 0.15))
+# Up to this tank temperature: °C/min in the high and in the low gear, over
+# whole runs with the dip at the start (the pump mixes the tank). Fitted to 24
+# fills without elpatron: right on average, single ones off by ~40 %. (0.18.0
+# left out the first 8 min of each run: 30 -> 60 °C came out 20-35 % short.)
+HW_HEAT_RATES = ((40.0, 0.37, 0.055), (48.0, 0.21, 0.06), (54.0, 0.165, 0.07), (99.0, 0.145, 0.065))
 HW_PRODUCTION_MARGIN_MINUTES = 15
 HW_PRODUCTION_MIN_MINUTES = 30
 # 30 -> 60 °C with the pump's heating pauses on a mild day is over 5 h (26 Dec
 # 2026: 31 -> 57.5 °C in 4 h 24 min, 150 min of it hot water).
-HW_PRODUCTION_MAX_MINUTES = 360
+HW_PRODUCTION_MAX_MINUTES = 480
 # A production is complete with the sensor this close to the target (the pump
 # may also stop on its own further down, see HW_EARLY_STOP_GRACE_MINUTES).
 HW_COMPLETE_BELOW_TARGET_C = 0.5
@@ -572,7 +579,7 @@ HW_TIMESHARE_GRACE_MINUTES = 30
 # HW_TIMESHARE_RUN_MINUTES of hot water is followed by ~HW_TIMESHARE_PAUSE_MINUTES
 # of heating, so a 50 min reheat takes ~90 min and the window must fit that.
 HW_TIMESHARE_HEATING_SHARE = 0.5
-HW_TIMESHARE_RUN_MINUTES = 20
+HW_TIMESHARE_RUN_MINUTES = 25
 HW_TIMESHARE_PAUSE_MINUTES = 20
 # Pump never entered hot-water mode this long after the setpoint was raised.
 # Longer than MODE_REENTRY_COOLDOWN_SECONDS: the anti-flap layer may hold the
@@ -617,14 +624,14 @@ HW_BOOST_MAX_MINUTES = 120
 # (0.18.0); never shorter than the two limits above, never longer than
 # HW_RUN_LIMIT_MAX_MINUTES.
 HW_RUN_LIMIT_FACTOR = 1.25
-HW_RUN_LIMIT_MAX_MINUTES = 450
+HW_RUN_LIMIT_MAX_MINUTES = 600
 #
 # --- Elpatron or compressor (0.18.0) -----------------------------------------
 # The RX95 calls the elpatron on the heating deficit, which grows with the
 # time spent on hot water. So what counts is how much is left to heat (to the
 # default temperature; anything above it always ends when the elpatron comes)
 # and whether the compressor can carry the house at all.
-# - At most SMALL_LIFT left: about half an hour of compressor in the cold. Not
+# - At most SMALL_LIFT left: about an hour of compressor in the cold. Not
 #   worth 6 kW in any weather: pause (HW_AUX_PAUSE_MINUTES), then go on.
 # - More than that and colder than COLD_OUTDOOR: the house alone takes the
 #   whole compressor (~125 W/°C against 3.5 kW: about -6 °C), pausing gains
