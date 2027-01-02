@@ -57,6 +57,7 @@ from .const import (
     DEFAULT_PRICE_ADDER,
     DEFAULT_PRICE_PEAK_MIN_SPREAD,
     DEFAULT_VACATION_SETBACK_C,
+    NOT_USING_ADDITION_GRACE_SECONDS,
     DEFAULT_HW_TEMP,
     DEFAULT_INDOOR_TEMP,
     DEFAULT_LEGIONELLA_DURATION_HOURS,
@@ -368,7 +369,7 @@ class SmartHeatControlCoordinator(DataUpdateCoordinator[FullDecision]):
         # exit point. See _update_passive_legionella_tracker.
         self._hw_hot_since: datetime | None = None
         self._aux_power_zero_since: datetime | None = None
-        self._prev_aux_power_w: float | None = None
+        self._aux_power_seen = False
         self._hw_reduction_active: bool = False
         self._hw_reduction_on_since: datetime | None = None
         self._hot_water_making_since: datetime | None = None
@@ -780,11 +781,16 @@ class SmartHeatControlCoordinator(DataUpdateCoordinator[FullDecision]):
 
         # Track when aux_power transitions to 0
         if aux_w is not None:
-            if aux_w == 0.0 and (self._prev_aux_power_w is None or self._prev_aux_power_w != 0.0):
-                self._aux_power_zero_since = now
-            elif aux_w != 0.0:
+            if aux_w != 0.0:
                 self._aux_power_zero_since = None
-        self._prev_aux_power_w = aux_w
+            elif self._aux_power_zero_since is None:
+                # 0.19.0: 0 W in the first reading after a start counts as
+                # "off for long". How long is unknown, and starting the grace
+                # period over lowered the heating 1 °C after every restart.
+                self._aux_power_zero_since = now if self._aux_power_seen else (
+                    now - timedelta(seconds=NOT_USING_ADDITION_GRACE_SECONDS + 1)
+                )
+            self._aux_power_seen = True
 
         # HW reduction state machine (v1 sub-automations)
         self._update_hw_reduction(pump, now)

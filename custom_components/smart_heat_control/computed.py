@@ -52,6 +52,8 @@ from .const import (
     SUMMER_TODAY_HIGH_C,
     SUMMER_TOMORROW_HIGH_C,
     VACATION_CHEAP_DAY_SHARE,
+    VACATION_FULL_SETBACK_C,
+    VACATION_NO_SETBACK_C,
     VACATION_CURVE_PER_C,
     VACATION_RESTORE_HOURS_PER_C,
     VERY_CHEAP_VS_RECENT_RATIO,
@@ -313,7 +315,12 @@ def compute(inputs: Inputs, health: Health, tz_name: str) -> Computed:
         current_quarter, inputs.price_adder,
     )
     vacation_offset = (
-        vacation_offset_c(inputs.vacation_setback, hours_to_vacation_end)
+        vacation_offset_c(
+            vacation_setback_for_weather(
+                inputs.vacation_setback, inputs.outdoor_temp, future_lowest_temp
+            ),
+            hours_to_vacation_end,
+        )
         if is_vacation_active and not vacation_cheap_day else 0.0
     )
     if is_vacation_active:
@@ -1095,6 +1102,24 @@ def vacation_offset_c(setback: float, hours_left: float) -> float:
     """
     setback = max(0.0, setback)
     return round(min(setback, max(0.0, hours_left) / VACATION_RESTORE_HOURS_PER_C), 2)
+
+
+def vacation_setback_for_weather(
+    setback: float, outdoor: float | None, low: float | None
+) -> float:
+    """The part of the Vacation Setback the weather allows (0.19.0).
+
+    Nothing at VACATION_NO_SETBACK_C and colder, all of it from
+    VACATION_FULL_SETBACK_C: in the cold the pump has little to win the warmth
+    back with. Without any temperature there is no setback.
+    """
+    known = [t for t in (outdoor, low) if t is not None]
+    if not known:
+        return 0.0
+    share = (min(known) - VACATION_NO_SETBACK_C) / (
+        VACATION_FULL_SETBACK_C - VACATION_NO_SETBACK_C
+    )
+    return max(0.0, setback) * min(1.0, max(0.0, share))
 
 
 def vacation_cheap_now(

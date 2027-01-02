@@ -694,6 +694,14 @@ VACATION_RESTORE_HOURS_PER_C = 24.0
 # No setback while what is left of today costs at most this share of tomorrow
 # on the total price: the slab stores the cheap heat (~80 h time constant).
 VACATION_CHEAP_DAY_SHARE = 0.75
+# 0.19.0: no setback in the cold. At or below VACATION_NO_SETBACK_C (the lower
+# of outdoors now and the coming low) the heating stays at default, at or above
+# VACATION_FULL_SETBACK_C the whole setback applies, in between a share of it.
+# New Year 2027: Home Assistant lost the network the first night of a trip and
+# the pump was left on the lowered setting. 1 °C lower saves only ~1 kWh of
+# electricity a day, and winning it back takes the RX95 ~a day at full speed.
+VACATION_NO_SETBACK_C = 5.0
+VACATION_FULL_SETBACK_C = 10.0
 VACATION_CURVE_PER_C = 0.5
 
 # Day-half boundary (v1: current_hour < 12 ⇒ AM).
